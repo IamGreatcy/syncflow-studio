@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  analyzePlatformCopy,
   CONTENT_FORMATS,
   utf8ByteLength,
   validateFormatMetadata,
@@ -203,5 +204,101 @@ describe('SyncCut Bridge Helpers & Metadata Extraction', () => {
     assert.ok(codes.has('HASHTAG_STUFFING_RISK'));
     assert.ok(codes.has('CROSS_PLATFORM_TAG_LEAK'));
     assert.ok(codes.has('SPAM_HASHTAG_RISK'));
+  });
+
+  it('handles STORY/horror Stickman episodes without spoiling twists, classifies YT Film & Animation (1), keeps Shorts title clean of #Shorts, and scores >= 85', () => {
+    const ep = {
+      id: 'ep-dorm-404',
+      title: 'EP.1 กฎเที่ยงคืนของห้อง 404',
+      series: 'หอพักหลอนชั้น 4',
+      production: { preset: 'cinematic', visualStyle: 'stickman3d' },
+      storyPlan: {
+        type: 'narrative',
+        promise: 'ทำไมป้านวลถึงสั่งห้ามเปิดประตูรับเสียงเคาะสามครั้งหลังเที่ยงคืนบนชั้น 4',
+        answer: 'ผู้หญิงเสื้อฮู้ดสีแดงไม่ใช่ผู้เช่าที่มีชีวิตอยู่จริง',
+      },
+      shots: [
+        { id: 's1', narration: 'ป้านวลเตือนผมตั้งแต่วันย้ายเข้าว่า หลังเที่ยงคืนห้ามเปิดประตูเด็ดขาด', duration: 6 },
+        { id: 's2', narration: 'ผมรีบเข้าห้องสี่ศูนย์สาม แล้วลงกลอนทองเหลืองทันที', duration: 5 },
+        { id: 's10', narration: 'ก่อนป้านวลจะพูดเสียงสั่นว่า หอนี้ไม่มีผู้หญิงเสื้อแดงนะ', duration: 6 },
+      ],
+      delivery: { tags: '#Shorts #สาระน่ารู้' },
+    };
+
+    const brief = extractBriefFromSyncCutEpisode(ep, {
+      id: 'exp-dorm',
+      episodeId: 'ep-dorm-404',
+      technicalQA: { actual: { duration: 58 } },
+    });
+
+    assert.equal(brief.tone, 'STORY');
+    assert.equal(brief.series, 'หอพักหลอนชั้น 4');
+    assert.ok(!brief.summary.includes('ไม่มีผู้หญิงเสื้อแดง'), 'Must not spoil final twist in summary');
+    assert.ok(!brief.coreHashtags.some((t) => t.includes('สาระน่ารู้')), 'Must strip education tag on horror story');
+    assert.ok(brief.coreHashtags.includes('#หอพักหลอนชั้น4'));
+
+    const generated = generateMetadataDeterministic({
+      brief,
+      formats: [...CONTENT_FORMATS],
+      templates: [
+        {
+          id: 't1',
+          channelId: 'ch1',
+          format: 'YOUTUBE_SHORTS',
+          name: 'Default',
+          titlePrefix: '',
+          titleSuffix: '',
+          descriptionHeader: '',
+          descriptionFooter: '',
+          defaultHashtags: ['#Shorts', '#สาระน่ารู้'],
+          defaultTags: ['สาระน่ารู้'],
+          defaultCta: '',
+          platformDefaults: {},
+          updatedAt: '',
+        },
+      ],
+    });
+
+    // YouTube Shorts: Film & Animation (1) for stickman3d horror series, clean title without #Shorts, #Shorts in description
+    assert.equal(generated.YOUTUBE_SHORTS?.categoryId, '1');
+    assert.ok(!/#shorts/i.test(generated.YOUTUBE_SHORTS?.title ?? ''), 'Shorts title must stay clean of #Shorts');
+    assert.ok(/#Shorts/.test(generated.YOUTUBE_SHORTS?.description ?? ''), 'Shorts description must include #Shorts');
+    assert.ok(
+      !generated.YOUTUBE_SHORTS?.description.includes('#สาระน่ารู้'),
+      'Education template hashtag must not pollute horror series'
+    );
+
+    // Facebook Reels: description must not duplicate title verbatim
+    assert.ok(
+      !generated.FACEBOOK_REELS!.description
+        .toLowerCase()
+        .startsWith(generated.FACEBOOK_REELS!.title.toLowerCase()),
+      'FB Reels description must not copy title verbatim'
+    );
+
+    // Every platform scores >= 85 and has 0 validation errors or warnings
+    for (const fmt of CONTENT_FORMATS) {
+      const meta = generated[fmt] as Record<string, unknown>;
+      const issues = validateFormatMetadata(fmt, meta);
+      assert.equal(issues.length, 0, `${fmt}: ${JSON.stringify(issues)}`);
+      const insight = analyzePlatformCopy(fmt, meta);
+      assert.ok(insight.score >= 85, `${fmt} score expected >= 85, got ${insight.score} (${insight.tips.join('; ')})`);
+    }
+  });
+
+  it('catches above-the-fold overflow, Line-1 hashtags, and FB Reels duplicate title/description', () => {
+    const ttLongFirstLine = validateFormatMetadata('TIKTOK', {
+      caption: `${'ก'.repeat(100)} #หอพักหลอน\nบรรทัดสอง #เรื่องผี`,
+      privacyLevel: 'PUBLIC_TO_EVERYONE',
+    });
+    const ttCodes = new Set(ttLongFirstLine.map((i) => i.code));
+    assert.ok(ttCodes.has('FIRST_LINE_ABOVE_FOLD_LONG'));
+    assert.ok(ttCodes.has('HASHTAG_ABOVE_FOLD'));
+
+    const fbDup = validateFormatMetadata('FACEBOOK_REELS', {
+      title: 'กฎเที่ยงคืนของห้อง 404',
+      description: 'กฎเที่ยงคืนของห้อง 404 ห้ามเปิดประตูเด็ดขาด\n#หอพักหลอน',
+    });
+    assert.ok(fbDup.some((i) => i.code === 'FB_REELS_DUPLICATE_TITLE_DESC'));
   });
 });

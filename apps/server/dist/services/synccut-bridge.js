@@ -141,7 +141,7 @@ export function getSyncCutCoverPath(dataDir, episodeId, exportId) {
     }
     return null;
 }
-export function extractBriefFromSyncCutEpisode(ep, exportRec) {
+export function extractBriefFromSyncCutEpisode(ep, exportRec, allSeriesEpisodes) {
     const cd = ep.delivery?.coverDesign;
     const coverKicker = stripCoverMarkdown(cd?.kicker ?? '');
     const coverHeadline = stripCoverMarkdown(cd?.headline ?? '');
@@ -162,14 +162,19 @@ export function extractBriefFromSyncCutEpisode(ep, exportRec) {
     const hook = [coverKicker, coverHeadline, coverSubline].filter(Boolean).join(' ') ||
         narrations[0] ||
         sanitizedTitle;
+    const isNarrativeStory = ep.storyPlan?.type === 'narrative' ||
+        ep.production?.preset === 'cinematic' ||
+        Boolean(ep.series?.trim());
+    const storyPromise = (ep.storyPlan?.promise || '').trim();
     const summarySource = ep.delivery?.description?.trim() ||
-        narrations.slice(0, 3).join(' ') ||
+        (isNarrativeStory
+            ? storyPromise || narrations.slice(0, 2).join(' ')
+            : narrations.slice(0, 3).join(' ')) ||
         sanitizedTitle;
     const summary = summarySource.length > 320
         ? `${summarySource.slice(0, 319).trim()}…`
         : summarySource;
-    const keyPoints = narrations
-        .slice(0, 4)
+    const keyPoints = (isNarrativeStory ? narrations.slice(0, 3) : narrations.slice(0, 4))
         .map((n) => (n.length > 90 ? `${n.slice(0, 89).trim()}…` : n));
     // Build chapter timestamps if multi-shot >= 25s
     const totalDur = Number(exportRec?.technicalQA?.actual?.duration ?? 0);
@@ -195,7 +200,16 @@ export function extractBriefFromSyncCutEpisode(ep, exportRec) {
         .split(/[\s,]+/)
         .map((t) => t.trim())
         .filter(Boolean);
-    const coreHashtags = rawTags.map((t) => (t.startsWith('#') ? t : `#${t}`));
+    const filteredRawTags = isNarrativeStory
+        ? rawTags.filter((t) => !/^#?สาระน่ารู้$/iu.test(t))
+        : rawTags;
+    const coreHashtags = filteredRawTags.map((t) => (t.startsWith('#') ? t : `#${t}`));
+    if (ep.series?.trim()) {
+        const seriesTag = `#${ep.series.trim().replace(/[^\p{L}\p{M}\p{N}_]+/gu, '')}`;
+        if (seriesTag.length > 2 && !coreHashtags.some((t) => t.toLowerCase() === seriesTag.toLowerCase())) {
+            coreHashtags.unshift(seriesTag);
+        }
+    }
     const sources = (ep.sources ?? [])
         .filter((s) => s.title || s.url)
         .map((s) => ({
@@ -205,6 +219,24 @@ export function extractBriefFromSyncCutEpisode(ep, exportRec) {
     const combinedSample = `${topic} ${transcriptText}`;
     const hasThai = /[\u0E00-\u0E7F]/.test(combinedSample);
     const visualStyle = ep.production?.visualStyle || undefined;
+    const seriesTrimmed = ep.series?.trim() || undefined;
+    let episodeNumber = Number.isInteger(ep.delivery?.episodeNumber) && (ep.delivery?.episodeNumber ?? 0) >= 1
+        ? ep.delivery?.episodeNumber
+        : undefined;
+    if (!episodeNumber && seriesTrimmed) {
+        if (allSeriesEpisodes?.length) {
+            const sameSeries = allSeriesEpisodes
+                .filter((x) => (x.series || '').trim().toLowerCase() === seriesTrimmed.toLowerCase())
+                .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+                String(a.id).localeCompare(String(b.id)));
+            const idx = sameSeries.findIndex((x) => x.id === ep.id);
+            episodeNumber = idx >= 0 ? idx + 1 : 1;
+        }
+        else {
+            episodeNumber = 1;
+        }
+    }
+    const isFinale = ep.delivery?.isFinale === true ? true : undefined;
     return {
         topic,
         hook,
@@ -213,7 +245,11 @@ export function extractBriefFromSyncCutEpisode(ep, exportRec) {
         cta: '',
         coreHashtags,
         language: hasThai ? 'th' : 'en',
-        tone: 'FRIENDLY',
+        tone: isNarrativeStory ? 'STORY' : 'FRIENDLY',
+        series: seriesTrimmed,
+        episodeNumber,
+        isFinale,
+        storyPromise: storyPromise || undefined,
         timestampsText: timestampsText || undefined,
         transcriptText: transcriptText || undefined,
         coverKicker: coverKicker || undefined,
@@ -299,7 +335,7 @@ export async function importSyncCutEpisode(params) {
         clipCategory: detection.clipCategory,
         status: 'READY',
     });
-    const brief = extractBriefFromSyncCutEpisode(episode, bestExp);
+    const brief = extractBriefFromSyncCutEpisode(episode, bestExp, episodes);
     const templates = db.listTemplates(channelId);
     const gen = await generateMetadataWithAI({
         brief,

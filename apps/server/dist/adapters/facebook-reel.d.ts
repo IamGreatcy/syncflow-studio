@@ -28,6 +28,8 @@ type Context = {
 };
 export declare function safeReelUrl(value: unknown, videoId: string): string | undefined;
 export declare function endpoint(version: string, node: string, fields?: string): URL;
+export declare function isFacebookObjectMissingError(httpStatus: number | undefined, body: unknown): boolean;
+export declare function checkFacebookVideoDeletedOnMeta(videoId: string, token: string): Promise<'DELETED' | 'EXISTS' | 'UNVERIFIED'>;
 type Reply = {
     body: Json;
     httpStatus?: number;

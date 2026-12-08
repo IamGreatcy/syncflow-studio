@@ -28,6 +28,7 @@ export function ConnectAccountModal({
 
   const [accessToken, setAccessToken] = useState('');
   const [refreshToken, setRefreshToken] = useState('');
+  const [expiresInSec, setExpiresInSec] = useState<number | undefined>(undefined);
   const [alsoLinkPairedMeta, setAlsoLinkPairedMeta] = useState(true);
   const [metaSessionId, setMetaSessionId] = useState<string | null>(null);
   const [metaPages, setMetaPages] = useState<MetaDiscoveredPage[] | null>(null);
@@ -83,12 +84,14 @@ export function ConnectAccountModal({
   async function handleConnectToken() {
     let trimmed = accessToken.trim().replace(/^["']|["']$/g, '');
     let effectiveRefresh = refreshToken.trim().replace(/^["']|["']$/g, '');
+    let effectiveExpiresInSec = expiresInSec;
 
     if (trimmed.startsWith('{') && trimmed.includes('access_token')) {
       try {
         const parsedJson = JSON.parse(trimmed) as {
           access_token?: string;
           refresh_token?: string;
+          expires_in?: number | string;
         };
         if (parsedJson.access_token) {
           trimmed = parsedJson.access_token.trim();
@@ -98,9 +101,15 @@ export function ConnectAccountModal({
           effectiveRefresh = parsedJson.refresh_token.trim();
           setRefreshToken(effectiveRefresh);
         }
+        const expNum = Number(parsedJson.expires_in);
+        if (Number.isFinite(expNum) && expNum > 0) {
+          effectiveExpiresInSec = expNum;
+          setExpiresInSec(expNum);
+        }
       } catch {
         const atMatch = trimmed.match(/"access_token"\s*:\s*"([^"]+)"/);
         const rtMatch = trimmed.match(/"refresh_token"\s*:\s*"([^"]+)"/);
+        const expMatch = trimmed.match(/"expires_in"\s*:\s*(\d+)/);
         if (atMatch?.[1]) {
           trimmed = atMatch[1].trim();
           setAccessToken(trimmed);
@@ -108,6 +117,13 @@ export function ConnectAccountModal({
         if (rtMatch?.[1] && !effectiveRefresh) {
           effectiveRefresh = rtMatch[1].trim();
           setRefreshToken(effectiveRefresh);
+        }
+        if (expMatch?.[1]) {
+          const expNum = Number(expMatch[1]);
+          if (Number.isFinite(expNum) && expNum > 0) {
+            effectiveExpiresInSec = expNum;
+            setExpiresInSec(expNum);
+          }
         }
       }
     }
@@ -127,6 +143,7 @@ export function ConnectAccountModal({
       const res = await api.connectAccountToken(account.id, {
         accessToken: trimmed,
         refreshToken: effectiveRefresh || undefined,
+        expiresInSec: effectiveExpiresInSec,
         alsoLinkPairedMeta: isMeta ? alsoLinkPairedMeta : false,
       });
 
@@ -372,10 +389,15 @@ export function ConnectAccountModal({
                             const parsed = JSON.parse(trimmedRaw) as {
                               access_token?: string;
                               refresh_token?: string;
+                              expires_in?: number | string;
                             };
                             if (parsed.access_token) {
                               setAccessToken(parsed.access_token.trim());
                               if (parsed.refresh_token) setRefreshToken(parsed.refresh_token.trim());
+                              const expNum = Number(parsed.expires_in);
+                              if (Number.isFinite(expNum) && expNum > 0) {
+                                setExpiresInSec(expNum);
+                              }
                               return;
                             }
                           } catch {
@@ -401,6 +423,22 @@ export function ConnectAccountModal({
                         placeholder="Refresh Token (ถ้ามี)"
                         className="apple-input font-mono text-[12px]"
                       />
+                    </div>
+                  )}
+
+                  {account.platform === 'YOUTUBE' && (
+                    <div
+                      className="rounded-xl px-3 py-2 text-[11.5px] leading-relaxed text-apple-secondary"
+                      style={{
+                        backgroundColor: 'var(--bg-grouped)',
+                        border: '1px solid var(--separator)',
+                      }}
+                    >
+                      <strong className="text-apple-label">หมายเหตุ YouTube OAuth:</strong>{' '}
+                      Access Token ของ Google มีอายุ 1 ชม. หากใส่เฉพาะ Access Token ควรใส่{' '}
+                      <code>Refresh Token</code> (หรือแนะนำใช้แท็บ <strong>OAuth</strong>)
+                      และใน Google Cloud Console ให้ตั้ง Publishing status เป็น{' '}
+                      <strong>In production</strong> เพื่อไม่ให้ Refresh Token หมดอายุทุก 7 วัน
                     </div>
                   )}
 
@@ -515,6 +553,21 @@ export function ConnectAccountModal({
                 className="apple-input font-mono text-[12px]"
               />
             </div>
+
+            {account.platform === 'YOUTUBE' && (
+              <div
+                className="rounded-xl px-3 py-2 text-[11.5px] leading-relaxed text-apple-secondary"
+                style={{
+                  backgroundColor: 'var(--bg-grouped)',
+                  border: '1px solid var(--separator)',
+                }}
+              >
+                <strong className="text-apple-label">ป้องกัน Token หลุดทุก 7 วัน:</strong>{' '}
+                ไปที่ Google Cloud Console → <strong>Google Auth platform</strong> →{' '}
+                <strong>Audience</strong> แล้วกด <strong>Publish App</strong> (ให้สถานะเป็น{' '}
+                <strong>In production</strong> แทน Testing) จากนั้นกดเชื่อมต่อใหม่อีกครั้ง
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-1">
               <button

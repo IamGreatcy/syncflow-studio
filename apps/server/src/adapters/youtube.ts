@@ -224,22 +224,49 @@ export class YouTubeAdapter implements PlatformAdapter {
     };
 
     const notify = meta.notifySubscribers !== false ? 'true' : 'false';
-    const initRes = await fetch(
-      `https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=${notify}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${ctx.accessToken}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Length': String(stat.size),
-          'X-Upload-Content-Type': ctx.asset.mimeType || 'video/mp4',
-        },
-        body: JSON.stringify(bodyPayload),
+    const initResumable = (token: string | null) =>
+      fetch(
+        `https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=${notify}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Length': String(stat.size),
+            'X-Upload-Content-Type': ctx.asset.mimeType || 'video/mp4',
+          },
+          body: JSON.stringify(bodyPayload),
+        }
+      );
+
+    let initRes = await initResumable(ctx.accessToken);
+    if (initRes.status === 401 && ctx.refreshAccessToken) {
+      const freshToken = await ctx.refreshAccessToken();
+      if (freshToken) {
+        ctx.accessToken = freshToken;
+        ctx.log('INFO', 'PRE_UPLOAD', 'YouTube access token refreshed after 401; retrying init', {
+          code: 'YT_TOKEN_REFRESHED_ON_401',
+        });
+        initRes = await initResumable(freshToken);
+      } else {
+        const err = new Error(
+          'YouTube OAuth Token หมดอายุหรือถูกเพิกถอนแล้ว — กรุณาไปที่ "ช่อง & บัญชี" เพื่อเชื่อมต่อบัญชี YouTube ใหม่ (หากยังขึ้นซ้ำทุก 7 วัน ให้ตั้งค่า OAuth Consent Screen ใน Google Cloud Console เป็น In production)'
+        ) as Error & { code?: string };
+        err.code = 'NEEDS_REAUTH';
+        throw err;
       }
-    );
+    }
 
     if (!initRes.ok) {
-      throw new Error(`YouTube Resumable Init error: ${await initRes.text()}`);
+      const errText = await initRes.text();
+      if (initRes.status === 401) {
+        const err = new Error(
+          `YouTube Resumable Init error (401 UNAUTHENTICATED — Token หมดอายุหรือใช้ไม่ได้แล้ว กรุณาเชื่อมต่อบัญชี YouTube ใหม่ใน "ช่อง & บัญชี"): ${errText}`
+        ) as Error & { code?: string };
+        err.code = 'NEEDS_REAUTH';
+        throw err;
+      }
+      throw new Error(`YouTube Resumable Init error: ${errText}`);
     }
 
     const uploadUrl = initRes.headers.get('location');
@@ -404,13 +431,22 @@ export class YouTubeAdapter implements PlatformAdapter {
     if (ctx.job.status === 'NATIVE_SCHEDULED' && ctx.job.externalPostId) {
       if (ctx.account.connectionMode === 'LIVE_OFFICIAL' && ctx.accessToken) {
         try {
-          const stRes = await fetch(
-            `https://www.googleapis.com/youtube/v3/videos?part=status&id=${encodeURIComponent(ctx.job.externalPostId)}`,
-            {
-              headers: { Authorization: `Bearer ${ctx.accessToken}` },
-              signal: AbortSignal.timeout(10_000),
+          const queryVideoStatus = (token: string) =>
+            fetch(
+              `https://www.googleapis.com/youtube/v3/videos?part=status&id=${encodeURIComponent(ctx.job.externalPostId!)}`,
+              {
+                headers: { Authorization: `Bearer ${token}` },
+                signal: AbortSignal.timeout(10_000),
+              }
+            );
+          let stRes = await queryVideoStatus(ctx.accessToken);
+          if (stRes.status === 401 && ctx.refreshAccessToken) {
+            const freshToken = await ctx.refreshAccessToken();
+            if (freshToken) {
+              ctx.accessToken = freshToken;
+              stRes = await queryVideoStatus(freshToken);
             }
-          );
+          }
           if (stRes.ok) {
             const stData = (await stRes.json()) as {
               items?: Array<{

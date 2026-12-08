@@ -147,6 +147,7 @@ export const api = {
     payload: {
       accessToken: string;
       refreshToken?: string;
+      expiresInSec?: number;
       alsoLinkPairedMeta?: boolean;
     }
   ) =>
@@ -340,6 +341,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  deleteSyncCutEpisode: (episodeId: string, exportId?: string | null) => {
+    const qs = exportId ? `?exportId=${encodeURIComponent(exportId)}` : '';
+    return req<{
+      ok: boolean;
+      mode: 'deleted' | 'archived';
+      deletedAssets: number;
+      archived: boolean;
+    }>(`/api/integrations/synccut/episodes/${encodeURIComponent(episodeId)}${qs}`, {
+      method: 'DELETE',
+    });
+  },
 
   uploadSyncCutBundleWithProgress: (
     params: {

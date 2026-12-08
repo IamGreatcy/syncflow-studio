@@ -10,6 +10,12 @@ export declare function checkFfmpegAvailability(): Promise<{
 export declare function detectFaststartMoov(filePath: string): Promise<boolean | null>;
 export declare function probeVideo(filePath: string): Promise<MediaProbeInfo>;
 export declare function extractThumbnails(filePath: string, thumbDir: string, durationSec: number): Promise<string[]>;
+export declare function resolveFfmpegThreadBudget(): number;
+export declare function formatFfmpegError(err: unknown, label: string): Error;
+export declare function buildOptimizeFfmpegArgs(inputPath: string, outputPath: string, probe: MediaProbeInfo, threads?: number): {
+    action: 'REMUX_FASTSTART' | 'TRANSCODE_H264_AAC';
+    args: string[];
+};
 export declare function optimizeVideoForPlatforms(inputPath: string, outputPath: string, probe: MediaProbeInfo): Promise<{
     action: 'REMUX_FASTSTART' | 'TRANSCODE_H264_AAC';
     outputPath: string;

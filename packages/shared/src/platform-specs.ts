@@ -3,8 +3,83 @@ import type {
   MediaProbeInfo,
   Orientation,
   Platform,
+  PlatformCopyInsight,
   ValidationIssue,
 } from './types.js';
+
+export interface PlatformCopyGuide {
+  format: ContentFormat;
+  primarySignalTh: string;
+  titleVisibleChars: number | null;
+  firstLineFoldChars: number;
+  recommendedTotalChars: number;
+  minHashtags: number;
+  maxRecommendedHashtags: number;
+  formulaTh: string;
+}
+
+export const PLATFORM_COPY_GUIDES: Record<ContentFormat, PlatformCopyGuide> = {
+  YOUTUBE_SHORTS: {
+    format: 'YOUTUBE_SHORTS',
+    primarySignalTh: 'CTR + คีย์เวิร์ดค้นหา + Viewed vs Swiped Away',
+    titleVisibleChars: 55,
+    firstLineFoldChars: 125,
+    recommendedTotalChars: 420,
+    minHashtags: 3,
+    maxRecommendedHashtags: 5,
+    formulaTh: 'ชื่อคลิปนำด้วยคีย์เวิร์ด 35–40 ตัวแรก + Curiosity Gap (≤55) · ใส่ #Shorts + แท็กเฉพาะทาง 3–5 แท็กไว้ท้ายคำอธิบาย',
+  },
+  YOUTUBE_LONG: {
+    format: 'YOUTUBE_LONG',
+    primarySignalTh: 'YouTube Search SEO + CTR + Average View Duration',
+    titleVisibleChars: 70,
+    firstLineFoldChars: 140,
+    recommendedTotalChars: 1200,
+    minHashtags: 2,
+    maxRecommendedHashtags: 4,
+    formulaTh: 'ชื่อคลิป Search Phrase + Hook (≤70) · 2 บรรทัดแรกใส่คีย์เวิร์ดหลัก + สรุป/Chapters/แหล่งอ้างอิง + 3 แฮชแท็ก',
+  },
+  TIKTOK: {
+    format: 'TIKTOK',
+    primarySignalTh: 'TikTok Search SEO + Watch Completion + คอมเมนต์',
+    titleVisibleChars: null,
+    firstLineFoldChars: 80,
+    recommendedTotalChars: 300,
+    minHashtags: 3,
+    maxRecommendedHashtags: 5,
+    formulaTh: 'บรรทัดแรก ≤80 ตัว (คีย์เวิร์ดค้นหา + Hook ก่อน "...เพิ่มเติม") · บรรทัด 2 คำถามกระตุ้นเมนต์/บริบทค้นหา · ท้ายสุด 3–5 แท็กเฉพาะทาง',
+  },
+  INSTAGRAM_REELS: {
+    format: 'INSTAGRAM_REELS',
+    primarySignalTh: 'DM Shares (ส่งต่อเพื่อน) + Saves + Watch Time',
+    titleVisibleChars: null,
+    firstLineFoldChars: 85,
+    recommendedTotalChars: 260,
+    minHashtags: 3,
+    maxRecommendedHashtags: 5,
+    formulaTh: 'บรรทัดแรก ≤85 ตัว (Hook + คีย์เวิร์ดก่อน "...เพิ่มเติม") · บรรทัด 2 ชวน Save/ส่งให้เพื่อนทาง DM · ท้ายสุด 3–5 แท็ก (เพดาน Meta 2026 ≤5)',
+  },
+  FACEBOOK_REELS: {
+    format: 'FACEBOOK_REELS',
+    primarySignalTh: 'Comments (ชวนคุย) + Shares + Original Reach',
+    titleVisibleChars: 48,
+    firstLineFoldChars: 105,
+    recommendedTotalChars: 240,
+    minHashtags: 2,
+    maxRecommendedHashtags: 4,
+    formulaTh: 'หัวข้อ 1 บรรทัดคมๆ (≤48) · คำอธิบายห้ามซ้ำหัวข้อ เปิดด้วยคำถามชวนคุย/แชร์ + แท็กชุมชน 2–4 แท็กท้ายสุด',
+  },
+  FACEBOOK_VIDEO: {
+    format: 'FACEBOOK_VIDEO',
+    primarySignalTh: 'Shares + Meaningful Comments + 3-Min Retention',
+    titleVisibleChars: 75,
+    firstLineFoldChars: 125,
+    recommendedTotalChars: 800,
+    minHashtags: 2,
+    maxRecommendedHashtags: 4,
+    formulaTh: 'หัวข้อชัดเจน ≤75 · 2 บรรทัดแรกเกริ่นปมก่อน "ดูเพิ่มเติม" + ประเด็นสำคัญ + คำถามชวนแชร์ + 2–4 แท็ก',
+  },
+};
 
 export interface FormatSpec {
   format: ContentFormat;
@@ -452,6 +527,7 @@ export function validateFormatMetadata(
 
   if (format === 'TIKTOK') {
     const caption = String(meta.caption ?? '');
+    const firstLine = caption.split(/\r?\n/)[0]?.trim() ?? '';
     if (caption.length > (spec.maxCaptionChars ?? 2200)) {
       issues.push({
         format,
@@ -460,13 +536,31 @@ export function validateFormatMetadata(
         code: 'CAPTION_TOO_LONG',
         message: `แคปชั่น TikTok เกิน 2,200 ตัวอักษร (${caption.length}/2200)`,
       });
-    } else if (caption.length > 200) {
+    } else if (caption.length > 340) {
       issues.push({
         format,
         field: 'caption',
         severity: 'warning',
         code: 'TIKTOK_CAPTION_OVERLAY_LONG',
-        message: `แคปชั่น TikTok ยาว ${caption.length} ตัวอักษร (แนะนำ ≤180) อาจถูกตัด "...เพิ่มเติม" หรือบังส่วนล่างของคลิป`,
+        message: `แคปชั่น TikTok ยาว ${caption.length} ตัวอักษร (แนะนำ ≤300) เพื่อคงความกระชับและไม่บังพื้นที่วิดีโอเมื่อกดดูเพิ่ม`,
+      });
+    }
+    if (firstLine.length > 90) {
+      issues.push({
+        format,
+        field: 'caption',
+        severity: 'warning',
+        code: 'FIRST_LINE_ABOVE_FOLD_LONG',
+        message: `บรรทัดแรกของ TikTok ยาว ${firstLine.length} ตัวอักษร (แนะนำ ≤80) คีย์เวิร์ดหลักจะถูกตัดหลัง "...เพิ่มเติม"`,
+      });
+    }
+    if (extractHashtags(firstLine).length > 0 && caption.includes('\n')) {
+      issues.push({
+        format,
+        field: 'caption',
+        severity: 'warning',
+        code: 'HASHTAG_ABOVE_FOLD',
+        message: 'ไม่ควรใส่แฮชแท็กในบรรทัดแรกของ TikTok ควรย้ายไปท้ายแคปชั่นเพื่อให้บรรทัดแรกโชว์คีย์เวิร์ดค้นหาและ Hook เต็มที่',
       });
     }
     if (!meta.privacyLevel) {
@@ -482,6 +576,7 @@ export function validateFormatMetadata(
 
   if (format === 'INSTAGRAM_REELS') {
     const caption = String(meta.caption ?? '');
+    const firstLine = caption.split(/\r?\n/)[0]?.trim() ?? '';
     if (caption.length > (spec.maxCaptionChars ?? 2200)) {
       issues.push({
         format,
@@ -490,13 +585,31 @@ export function validateFormatMetadata(
         code: 'CAPTION_TOO_LONG',
         message: `แคปชั่น IG Reels เกิน 2,200 ตัวอักษร (${caption.length}/2200)`,
       });
-    } else if (caption.length > 200) {
+    } else if (caption.length > 300) {
       issues.push({
         format,
         field: 'caption',
         severity: 'warning',
         code: 'IG_CAPTION_OVERLAY_LONG',
-        message: `แคปชั่น IG Reels ยาว ${caption.length} ตัวอักษร (แนะนำ ≤180) อาจถูกตัด "...เพิ่มเติม" และบังพื้นหลังด้านล่างคลิป`,
+        message: `แคปชั่น IG Reels ยาว ${caption.length} ตัวอักษร (แนะนำ ≤260) เพื่อไม่ให้บังพื้นหลังคลิปเมื่อขยายอ่าน`,
+      });
+    }
+    if (firstLine.length > 95) {
+      issues.push({
+        format,
+        field: 'caption',
+        severity: 'warning',
+        code: 'FIRST_LINE_ABOVE_FOLD_LONG',
+        message: `บรรทัดแรกของ IG Reels ยาว ${firstLine.length} ตัวอักษร (แนะนำ ≤85) อาจถูกตัดก่อน "...เพิ่มเติม"`,
+      });
+    }
+    if (extractHashtags(firstLine).length > 0 && caption.includes('\n')) {
+      issues.push({
+        format,
+        field: 'caption',
+        severity: 'warning',
+        code: 'HASHTAG_ABOVE_FOLD',
+        message: 'ไม่ควรใส่แฮชแท็กในบรรทัดแรกของ IG Reels ควรย้ายไปท้ายสุดเพื่อให้ Hook อ่านชัดทันที',
       });
     }
     const hashtags = extractHashtags(caption);
@@ -524,6 +637,7 @@ export function validateFormatMetadata(
   if (format === 'FACEBOOK_REELS' || format === 'FACEBOOK_VIDEO') {
     const title = String(meta.title ?? '');
     const description = String(meta.description ?? '');
+    const firstDescLine = description.split(/\r?\n/)[0]?.trim() ?? '';
     if (title.length > 255) {
       issues.push({
         format,
@@ -532,13 +646,13 @@ export function validateFormatMetadata(
         code: 'TITLE_TOO_LONG',
         message: `ชื่อคลิป Facebook เกิน 255 ตัวอักษร (${title.length}/255)`,
       });
-    } else if (format === 'FACEBOOK_REELS' && title.length > 58) {
+    } else if (format === 'FACEBOOK_REELS' && title.length > 55) {
       issues.push({
         format,
         field: 'title',
         severity: 'warning',
         code: 'FB_REELS_TITLE_OVERLAY_LONG',
-        message: `หัวข้อ FB Reels ยาว ${title.length} ตัวอักษร (แนะนำ ≤50) อาจซ้อนหลายบรรทัดบังคลิป`,
+        message: `หัวข้อ FB Reels ยาว ${title.length} ตัวอักษร (แนะนำ ≤48) อาจซ้อนหลายบรรทัดบังคลิป`,
       });
     }
     const maxCap = spec.maxCaptionChars ?? 2200;
@@ -550,13 +664,26 @@ export function validateFormatMetadata(
         code: 'DESCRIPTION_TOO_LONG',
         message: `คำอธิบายเกิน ${maxCap} ตัวอักษร (${description.length}/${maxCap})`,
       });
-    } else if (format === 'FACEBOOK_REELS' && description.length > 200) {
+    } else if (format === 'FACEBOOK_REELS' && description.length > 280) {
       issues.push({
         format,
         field: 'description',
         severity: 'warning',
         code: 'FB_REELS_DESC_OVERLAY_LONG',
-        message: `คำอธิบาย FB Reels ยาว ${description.length} ตัวอักษร (แนะนำ ≤180) อาจบังส่วนล่างของคลิปแนวตั้ง`,
+        message: `คำอธิบาย FB Reels ยาว ${description.length} ตัวอักษร (แนะนำ ≤240) อาจบังส่วนล่างของคลิปแนวตั้ง`,
+      });
+    }
+    if (
+      format === 'FACEBOOK_REELS' &&
+      title.trim().length >= 8 &&
+      firstDescLine.toLowerCase().startsWith(title.trim().toLowerCase())
+    ) {
+      issues.push({
+        format,
+        field: 'description',
+        severity: 'warning',
+        code: 'FB_REELS_DUPLICATE_TITLE_DESC',
+        message: 'คำอธิบาย FB Reels ซ้ำกับหัวข้อตรงๆ — ควรเปิดด้วยคำถามชวนคุยหรือมุมมองต่อยอดเพื่อกระตุ้นคอมเมนต์และแชร์',
       });
     }
   }
@@ -618,6 +745,143 @@ export function validateFormatMetadata(
   }
 
   return issues;
+}
+
+/**
+ * Evaluates live mobile Above-the-Fold truncation and 2025-2026 platform SEO/algorithm quality
+ * so creators can inspect exactly what viewers see before tapping "...more" and fix weak copy.
+ */
+export function analyzePlatformCopy(
+  format: ContentFormat,
+  meta: Record<string, unknown> | undefined
+): PlatformCopyInsight {
+  const guide = PLATFORM_COPY_GUIDES[format];
+  const title = String(meta?.title ?? '').trim();
+  const body = String(
+    format === 'TIKTOK' || format === 'INSTAGRAM_REELS'
+      ? meta?.caption ?? ''
+      : meta?.description ?? ''
+  ).trim();
+  const firstLine = body.split(/\r?\n/)[0]?.trim() ?? '';
+  const allHashtags = extractHashtags(`${title}\n${body}`);
+  const hashtagCount = allHashtags.length;
+
+  let aboveFoldSource = body;
+  let aboveFoldLimit = guide.firstLineFoldChars;
+  if (format === 'YOUTUBE_SHORTS' || format === 'YOUTUBE_LONG') {
+    aboveFoldSource = title;
+    aboveFoldLimit = guide.titleVisibleChars ?? 55;
+  } else if (format === 'FACEBOOK_REELS') {
+    aboveFoldSource = firstLine || title;
+    aboveFoldLimit = guide.firstLineFoldChars;
+  } else {
+    aboveFoldSource = firstLine || body;
+  }
+
+  const isTruncatedAboveFold = aboveFoldSource.length > aboveFoldLimit;
+  const aboveFoldText = isTruncatedAboveFold
+    ? `${aboveFoldSource.slice(0, Math.max(0, aboveFoldLimit - 1)).trimEnd()}…`
+    : aboveFoldSource;
+
+  let score = 100;
+  const tips: string[] = [];
+
+  if (guide.titleVisibleChars !== null) {
+    if (!title) {
+      score -= 35;
+      tips.push('ยังไม่ได้ตั้งชื่อคลิป (Title) — ควรนำด้วยคีย์เวิร์ดหลัก 35–40 ตัวแรก');
+    } else if (title.length > guide.titleVisibleChars) {
+      score -= 15;
+      tips.push(
+        `ชื่อคลิปยาว ${title.length} ตัว (แนะนำ ≤${guide.titleVisibleChars}) เพื่อไม่ให้ถูกตัดปลายบนจอมือถือ`
+      );
+    }
+  }
+
+  if (!body) {
+    score -= 30;
+    tips.push('ยังไม่มีคำอธิบาย/แคปชั่น — ควรเพิ่มบริบทคีย์เวิร์ดและคำถามชวนโต้ตอบ');
+  } else if (isTruncatedAboveFold && guide.titleVisibleChars === null) {
+    score -= 14;
+    tips.push(
+      `บรรทัดแรกยาว ${aboveFoldSource.length} ตัว (แนะนำ ≤${aboveFoldLimit}) Hook สำคัญอาจถูกซ่อนหลัง "...เพิ่มเติม"`
+    );
+  }
+
+  if (hashtagCount === 0) {
+    score -= 12;
+    tips.push(
+      `ยังไม่มีแฮชแท็กเฉพาะหัวข้อ — แนะนำใส่ ${guide.minHashtags}–${guide.maxRecommendedHashtags} แท็กท้ายข้อความ`
+    );
+  } else if (hashtagCount > guide.maxRecommendedHashtags) {
+    score -= 16;
+    tips.push(
+      `แฮชแท็ก ${hashtagCount} แท็กเกินช่วงแนะนำ (${guide.minHashtags}–${guide.maxRecommendedHashtags} แท็ก) เสี่ยงถูกมองเป็นสแปม`
+    );
+  }
+
+  if (
+    (format === 'TIKTOK' || format === 'INSTAGRAM_REELS' || format === 'FACEBOOK_REELS') &&
+    extractHashtags(firstLine).length > 0 &&
+    body.includes('\n')
+  ) {
+    score -= 10;
+    tips.push('ย้ายแฮชแท็กจากบรรทัดแรกไปไว้บรรทัดสุดท้าย เพื่อให้พื้นที่ก่อน "...เพิ่มเติม" โชว์ Hook ชัดเต็มตา');
+  }
+
+  if (
+    format === 'YOUTUBE_SHORTS' &&
+    body &&
+    !allHashtags.some((t) => t.toLowerCase() === '#shorts')
+  ) {
+    score -= 8;
+    tips.push('แนะนำใส่ #Shorts ไว้ท้ายคำอธิบายเพื่อยืนยันการจัดหมวดหมู่ Shorts');
+  }
+
+  if (
+    format === 'FACEBOOK_REELS' &&
+    title.length >= 8 &&
+    firstLine.toLowerCase().startsWith(title.toLowerCase())
+  ) {
+    score -= 12;
+    tips.push('คำอธิบายเปิดซ้ำกับหัวข้อ — เปลี่ยนบรรทัดแรกเป็นคำถามชวนคอมเมนต์/แชร์จะได้ Reach สูงกว่า');
+  }
+
+  if (/#(?:fyp|foryou|foryoupage|viral)\b/i.test(`${title}\n${body}`)) {
+    score -= 12;
+    tips.push('ลบแท็กกว้าง (#fyp/#viral) แล้วใช้คำค้นหาเฉพาะเนื้อหาคลิปแทน');
+  }
+
+  if (
+    (format === 'YOUTUBE_SHORTS' || format === 'YOUTUBE_LONG') &&
+    Array.isArray(meta?.tags) &&
+    meta.tags.length < 4
+  ) {
+    score -= 8;
+    tips.push('เพิ่ม YouTube Tags แบบคำค้นหาจริง (Long-tail Search) 6–12 คำ');
+  }
+
+  const finalScore = Math.max(0, Math.min(100, score));
+  const grade: PlatformCopyInsight['grade'] =
+    finalScore >= 85 ? 'EXCELLENT' : finalScore >= 65 ? 'GOOD' : 'NEEDS_WORK';
+
+  if (tips.length === 0) {
+    tips.push(`พร้อมเผยแพร่ตามหลัก ${guide.primarySignalTh}`);
+  }
+
+  return {
+    format,
+    score: finalScore,
+    grade,
+    primarySignal: guide.primarySignalTh,
+    aboveFoldText,
+    aboveFoldChars: aboveFoldSource.length,
+    aboveFoldLimit,
+    isTruncatedAboveFold,
+    hashtagCount,
+    recommendedHashtagRange: `${guide.minHashtags}–${guide.maxRecommendedHashtags}`,
+    tips,
+  };
 }
 
 export interface TikTokChunk {

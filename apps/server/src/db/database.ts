@@ -990,6 +990,22 @@ export class ClipFlowDb {
     return rows.map((r) => this.mapMediaAsset(r));
   }
 
+  countContentsByMediaAsset(mediaAssetId: string): number {
+    const row = plain<{ cnt: number }>(
+      this.sqlite
+        .prepare('SELECT COUNT(*) AS cnt FROM content_items WHERE media_asset_id = ?')
+        .get(mediaAssetId)
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  deleteMediaAsset(id: string): boolean {
+    const res = this.sqlite
+      .prepare('DELETE FROM media_assets WHERE id = ?')
+      .run(id);
+    return Number(res.changes) > 0;
+  }
+
   updateMediaAssetOptimized(
     id: string,
     optimizedStorageKey: string,

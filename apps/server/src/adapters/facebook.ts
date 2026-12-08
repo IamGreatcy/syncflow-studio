@@ -11,6 +11,10 @@ import type {
   PreUploadResult,
   PublishResult,
 } from './types.js';
+import {
+  checkFacebookVideoDeletedOnMeta,
+  isFacebookObjectMissingError,
+} from './facebook-reel.js';
 
 const GRAPH_VERSION = 'v27.0';
 
@@ -416,11 +420,40 @@ export class FacebookAdapter implements PlatformAdapter {
       return;
     }
     const response = await fetch(
-      `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}?access_token=${encodeURIComponent(ctx.accessToken)}`,
-      { method: 'DELETE', signal: AbortSignal.timeout(15_000) }
+      `https://graph.facebook.com/${GRAPH_VERSION}/${videoId}`,
+      {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(15_000),
+        headers: { Authorization: `Bearer ${ctx.accessToken}` },
+      }
     );
-    if (ctx.job.facebookReel && (!response.ok || (await response.json().catch(() => null))?.success !== true)) {
-      throw new Error('Meta did not confirm the scheduled Reel change (HTTP ' + response.status + ').');
+    const body = (await response.json().catch(() => null)) as {
+      success?: boolean;
+    } | null;
+    if (response.ok && body?.success === true) {
+      return;
+    }
+    if (isFacebookObjectMissingError(response.status, body)) {
+      const metaState = await checkFacebookVideoDeletedOnMeta(
+        videoId,
+        ctx.accessToken
+      );
+      if (metaState === 'DELETED') {
+        ctx.log(
+          'INFO',
+          'FB_CANCEL_ALREADY_DELETED',
+          'ไม่พบคลิปนี้บน Facebook แล้ว (อาจถูกลบด้วยมือไปก่อนหน้า) — ยกเลิก/ลบออกจากระบบให้เรียบร้อย',
+          { videoId, httpStatus: response.status }
+        );
+        return;
+      }
+    }
+    if (ctx.job.facebookReel) {
+      throw new Error(
+        'Meta did not confirm the scheduled Reel cancellation (HTTP ' +
+          response.status +
+          ').'
+      );
     }
   }
 }

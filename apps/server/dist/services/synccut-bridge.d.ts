@@ -11,12 +11,19 @@ interface SyncCutShot {
 interface SyncCutEpisode {
     id: string;
     title?: string;
+    series?: string;
+    recap?: string;
     updatedAt?: string;
     createdAt?: string;
     sources?: Array<{
         title?: string;
         url?: string;
     }>;
+    storyPlan?: {
+        type?: string;
+        promise?: string;
+        answer?: string;
+    };
     production?: {
         aspectRatio?: string;
         preset?: string;
@@ -27,6 +34,8 @@ interface SyncCutEpisode {
         publishTitle?: string;
         description?: string;
         tags?: string;
+        episodeNumber?: number;
+        isFinale?: boolean;
         coverTime?: number;
         coverDesign?: {
             enabled?: boolean;
@@ -63,7 +72,7 @@ export declare function listSyncCutEpisodes(dataDir: string): {
     episodes: SyncCutEpisodeSummary[];
 };
 export declare function getSyncCutCoverPath(dataDir: string, episodeId: string, exportId?: string): string | null;
-export declare function extractBriefFromSyncCutEpisode(ep: SyncCutEpisode, exportRec?: SyncCutExport | null): MasterBrief;
+export declare function extractBriefFromSyncCutEpisode(ep: SyncCutEpisode, exportRec?: SyncCutExport | null, allSeriesEpisodes?: SyncCutEpisode[]): MasterBrief;
 export declare function importSyncCutEpisode(params: {
     db: ClipFlowDb;
     storage: StorageService;

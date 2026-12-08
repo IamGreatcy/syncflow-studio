@@ -20,6 +20,7 @@ export interface AdapterContext {
   account: SocialAccount;
   accessToken: string | null;
   refreshToken: string | null;
+  refreshAccessToken?: () => Promise<string | null>;
   asset: MediaAsset;
   localFilePath: string;
   thumbnailPath: string | null;

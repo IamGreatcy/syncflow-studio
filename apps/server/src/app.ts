@@ -45,6 +45,7 @@ import {
   listSyncCutEpisodes,
 } from './services/synccut-bridge.js';
 import { hasFacebookReelIntent, isOfficialFacebookReel, type SchedulerEngine } from './scheduler/engine.js';
+import { isTransientNetworkError } from './services/net-resilience.js';
 import { getAdapter, tiktokAdapter } from './adapters/registry.js';
 import { formatTikTokAccountDisplayName } from './adapters/tiktok.js';
 import {
@@ -447,6 +448,7 @@ export function createApp(params: {
           'ENTERTAINING',
           'PROFESSIONAL',
           'URGENT_HOOK',
+          'STORY',
         ])
         .optional(),
       seedDefaults: z.boolean().optional(),
@@ -752,8 +754,10 @@ export function createApp(params: {
     }
 
     const token = parsed.data.accessToken.trim();
-    const expiresAt = parsed.data.expiresInSec
-      ? new Date(Date.now() + parsed.data.expiresInSec * 1000).toISOString()
+    const effectiveExpiresInSec =
+      parsed.data.expiresInSec ?? (account.platform === 'YOUTUBE' ? 3600 : undefined);
+    const expiresAt = effectiveExpiresInSec
+      ? new Date(Date.now() + effectiveExpiresInSec * 1000).toISOString()
       : null;
 
     try {
@@ -960,10 +964,16 @@ export function createApp(params: {
       });
       return c.json({ ok: true, account: updated });
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : String(err) },
-        400
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        !isTransientNetworkError(err) &&
+        /invalid_grant|unauthorized_client|invalid_client|400|401|revoked|expired/i.test(
+          msg
+        )
+      ) {
+        db.updateAccount(id, { status: 'NEEDS_REAUTH' });
+      }
+      return c.json({ error: msg }, 400);
     }
   });
 
@@ -1428,8 +1438,13 @@ export function createApp(params: {
             'ENTERTAINING',
             'PROFESSIONAL',
             'URGENT_HOOK',
+            'STORY',
           ])
           .default('FRIENDLY'),
+        series: z.string().optional(),
+        episodeNumber: z.number().int().min(1).max(999).optional(),
+        isFinale: z.boolean().optional(),
+        storyPromise: z.string().optional(),
         timestampsText: z.string().optional(),
         transcriptText: z.string().optional(),
         coverKicker: z.string().optional(),
@@ -1757,10 +1772,20 @@ export function createApp(params: {
     if (!content) return c.json({ error: 'Content not found' }, 404);
 
     const jobs = content.jobs ?? [];
-    if (jobs.some((job) => isOfficialFacebookReel(job) &&
-        ((job.lockedUntil && Date.parse(job.lockedUntil) >= Date.now()) ||
-         (hasFacebookReelIntent(job) && !['PUBLISHED', 'FAILED', 'NATIVE_SCHEDULED', 'CANCELLED'].includes(job.status))))) {
-      return c.json({ error: 'Verify the existing Facebook Reel before deleting its job record.' }, 409);
+    for (const job of jobs) {
+      if (!isOfficialFacebookReel(job)) continue;
+      if (job.lockedUntil && Date.parse(job.lockedUntil) >= Date.now()) {
+        return c.json({ error: 'Verify the existing Facebook Reel before deleting its job record.' }, 409);
+      }
+      if (
+        hasFacebookReelIntent(job) &&
+        !['PUBLISHED', 'FAILED', 'NATIVE_SCHEDULED', 'CANCELLED'].includes(job.status)
+      ) {
+        const deletedOnMeta = await scheduler.isFacebookReelDeletedOnMeta(job.id);
+        if (!deletedOnMeta) {
+          return c.json({ error: 'Verify the existing Facebook Reel before deleting its job record.' }, 409);
+        }
+      }
     }
     for (const job of jobs) {
       if (job.status !== 'NATIVE_SCHEDULED') continue;
@@ -1937,6 +1962,35 @@ export function createApp(params: {
     );
   }
 
+  const archiveFile = path.join(storage.dataDir, 'archived-synccut-episodes.json');
+
+  async function readArchivedSyncCutEpisodeIds(): Promise<Set<string>> {
+    const archiveJson = await fs.promises
+      .readFile(archiveFile, 'utf8')
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '[]';
+        throw error;
+      });
+    const archive: unknown = JSON.parse(archiveJson);
+    return new Set(
+      Array.isArray(archive)
+        ? archive.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+  }
+
+  async function archiveSyncCutEpisodeId(episodeId: string): Promise<void> {
+    const archivedIds = await readArchivedSyncCutEpisodeIds();
+    if (archivedIds.has(episodeId)) return;
+    archivedIds.add(episodeId);
+    await fs.promises.mkdir(storage.dataDir, { recursive: true });
+    await fs.promises.writeFile(
+      archiveFile,
+      JSON.stringify(Array.from(archivedIds), null, 2),
+      'utf8'
+    );
+  }
+
   app.get('/api/integrations/synccut/episodes', async (c) => {
     const settings = db.getSettingsFull();
     try {
@@ -1953,15 +2007,7 @@ export function createApp(params: {
       }
       // Exclude archived cards from the import library while keeping the media
       // available to existing drafts, completed posts and publish history.
-      const archiveFile = path.join(storage.dataDir, 'archived-synccut-episodes.json');
-      const archiveJson = await fs.promises.readFile(archiveFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return '[]';
-        throw error;
-      });
-      const archive: unknown = JSON.parse(archiveJson);
-      const archivedEpisodeIds = new Set(
-        Array.isArray(archive) ? archive.filter((id): id is string => typeof id === 'string') : [],
-      );
+      const archivedEpisodeIds = await readArchivedSyncCutEpisodeIds();
       const episodes = Array.from(mergedMap.values())
         .filter((episode) => !archivedEpisodeIds.has(episode.episodeId));
       const connected = localData.connected || mergedMap.size > 0;
@@ -1971,6 +2017,71 @@ export function createApp(params: {
           ? localData.dataDir
           : 'Cloudflare R2 + SyncCut Cloud Library',
         episodes,
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        500
+      );
+    }
+  });
+
+  app.delete('/api/integrations/synccut/episodes/:episodeId', async (c) => {
+    const episodeId = c.req.param('episodeId');
+    const exportId = c.req.query('exportId');
+    const settings = db.getSettingsFull();
+    try {
+      const allAssets = db.listMediaAssets();
+      let matchingAssets = allAssets.filter(
+        (a) => a.id === episodeId || a.sourceMeta?.episodeId === episodeId
+      );
+      if (matchingAssets.length === 0 && exportId) {
+        matchingAssets = allAssets.filter(
+          (a) => a.id === exportId || a.sourceMeta?.exportId === exportId
+        );
+      }
+
+      const localData = listSyncCutEpisodes(settings.synccutDataDir);
+      const existsInLocalSyncCut = localData.episodes.some(
+        (ep) => ep.episodeId === episodeId
+      );
+      const archivedSet = await readArchivedSyncCutEpisodeIds();
+
+      if (matchingAssets.length === 0 && !existsInLocalSyncCut) {
+        if (archivedSet.has(episodeId)) {
+          return c.json({
+            ok: true,
+            mode: 'archived',
+            deletedAssets: 0,
+            archived: true,
+          });
+        }
+        return c.json({ error: 'ไม่พบคลิปนี้ในคลัง' }, 404);
+      }
+
+      let deletedAssets = 0;
+      let keptReferenced = 0;
+      for (const asset of matchingAssets) {
+        if (db.countContentsByMediaAsset(asset.id) === 0) {
+          await storage.deleteMediaAssetFiles(asset, settings);
+          db.deleteMediaAsset(asset.id);
+          deletedAssets++;
+        } else {
+          keptReferenced++;
+        }
+      }
+
+      let archived = false;
+      if (keptReferenced > 0 || existsInLocalSyncCut) {
+        await archiveSyncCutEpisodeId(episodeId);
+        archived = true;
+      }
+
+      return c.json({
+        ok: true,
+        mode: archived ? 'archived' : 'deleted',
+        deletedAssets,
+        archived,
       });
     } catch (err) {
       return c.json(
@@ -2312,6 +2423,10 @@ export function createApp(params: {
             version?: number;
             shotCount?: number;
             visualStyle?: string;
+            series?: string;
+            episodeNumber?: number;
+            isFinale?: boolean;
+            storyPromise?: string;
             requiresRealisticAiDisclosure?: boolean;
             projectTitle?: string;
             language?: 'th' | 'en' | 'bilingual';
@@ -2368,6 +2483,15 @@ export function createApp(params: {
         ),
         language: manifest.language ?? 'th',
         tone: manifest.tone ?? 'FRIENDLY',
+        series: manifest.series?.trim() || undefined,
+        episodeNumber:
+          Number.isInteger(manifest.episodeNumber) && (manifest.episodeNumber ?? 0) >= 1
+            ? manifest.episodeNumber
+            : manifest.series?.trim()
+              ? 1
+              : undefined,
+        isFinale: manifest.isFinale === true ? true : undefined,
+        storyPromise: manifest.storyPromise?.trim() || undefined,
         timestampsText: chaptersText || undefined,
         transcriptText: manifest.content?.transcriptText || undefined,
         coverKicker: manifest.cover?.kicker,

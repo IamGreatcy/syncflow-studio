@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -39,6 +40,7 @@ export function ChannelsView({
   const [connectModalAccount, setConnectModalAccount] = useState<SocialAccount | null>(
     null
   );
+  const [refreshingAccountId, setRefreshingAccountId] = useState<string | null>(null);
 
   useEffect(() => {
     function handleOAuthMessage(event: MessageEvent) {
@@ -94,6 +96,23 @@ export function ChannelsView({
         'error',
         error instanceof Error ? error.message : String(error)
       );
+    }
+  }
+
+  async function handleRefreshAccountToken(accountId: string) {
+    setRefreshingAccountId(accountId);
+    try {
+      await api.refreshAccountToken(accountId);
+      await onReload();
+      onNotify?.('success', 'รีเฟรช OAuth Token สำเร็จ');
+    } catch (error) {
+      await onReload().catch(() => {});
+      onNotify?.(
+        'error',
+        error instanceof Error ? error.message : String(error)
+      );
+    } finally {
+      setRefreshingAccountId(null);
     }
   }
 
@@ -282,12 +301,28 @@ export function ChannelsView({
                 </label>
                 <span>
                   OAuth:{' '}
-                  {acc.hasAccessToken ? (
-                    <strong className="text-apple-green">เชื่อมต่อแล้ว</strong>
-                  ) : (
+                  {acc.connectionMode === 'SIMULATION' ? (
                     <span className="text-apple-tertiary">
                       โหมดทดสอบ (Simulation)
                     </span>
+                  ) : acc.status === 'NEEDS_REAUTH' ? (
+                    <strong className="inline-flex items-center gap-1 text-apple-red">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      ต้องเชื่อมต่อใหม่ (Token หมดอายุ)
+                    </strong>
+                  ) : acc.hasAccessToken ? (
+                    acc.tokenExpiresAt &&
+                    new Date(acc.tokenExpiresAt).getTime() <= Date.now() &&
+                    !acc.hasRefreshToken ? (
+                      <strong className="inline-flex items-center gap-1 text-apple-orange">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        Token หมดอายุ (ไม่มี Refresh Token)
+                      </strong>
+                    ) : (
+                      <strong className="text-apple-green">เชื่อมต่อแล้ว</strong>
+                    )
+                  ) : (
+                    <span className="text-apple-orange">ยังไม่เชื่อมต่อ</span>
                   )}
                 </span>
               </div>
@@ -331,8 +366,25 @@ export function ChannelsView({
                 className="apple-btn-secondary py-1.5 px-3 text-[12px]"
               >
                 <Link2 className="h-3.5 w-3.5 text-apple-blue" />
-                เชื่อมต่อบัญชี
+                {acc.status === 'NEEDS_REAUTH' ? 'เชื่อมต่อใหม่' : 'เชื่อมต่อบัญชี'}
               </button>
+
+              {acc.connectionMode === 'LIVE_OFFICIAL' && acc.hasRefreshToken && (
+                <button
+                  type="button"
+                  disabled={refreshingAccountId === acc.id}
+                  onClick={() => void handleRefreshAccountToken(acc.id)}
+                  className="apple-btn-secondary py-1.5 px-2.5 text-[12px]"
+                  title="รีเฟรช OAuth Access Token ทันที"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      refreshingAccountId === acc.id ? 'animate-spin' : ''
+                    }`}
+                  />
+                  รีเฟรช Token
+                </button>
+              )}
 
               {acc.platform === 'TIKTOK' && (
                 <button

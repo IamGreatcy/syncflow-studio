@@ -11,7 +11,7 @@ export type JobStatus = (typeof JOB_STATUSES)[number];
 export type ClipCategory = 'SHORT' | 'LONG';
 export type ClipTypeFilter = 'ANY' | 'SHORT' | 'LONG';
 export type Orientation = 'VERTICAL' | 'SQUARE' | 'HORIZONTAL';
-export type ToneStyle = 'FRIENDLY' | 'EDUCATIONAL' | 'ENTERTAINING' | 'PROFESSIONAL' | 'URGENT_HOOK';
+export type ToneStyle = 'FRIENDLY' | 'EDUCATIONAL' | 'ENTERTAINING' | 'PROFESSIONAL' | 'URGENT_HOOK' | 'STORY';
 export interface Channel {
     id: string;
     name: string;
@@ -141,6 +141,10 @@ export interface MasterBrief {
     coreHashtags: string[];
     language: 'th' | 'en' | 'bilingual';
     tone: ToneStyle;
+    series?: string;
+    episodeNumber?: number;
+    isFinale?: boolean;
+    storyPromise?: string;
     timestampsText?: string;
     transcriptText?: string;
     coverKicker?: string;
@@ -153,6 +157,19 @@ export interface MasterBrief {
     visualStyle?: string;
     isSyntheticMedia?: boolean;
     coverTimestampMs?: number;
+}
+export interface PlatformCopyInsight {
+    format: ContentFormat;
+    score: number;
+    grade: 'EXCELLENT' | 'GOOD' | 'NEEDS_WORK';
+    primarySignal: string;
+    aboveFoldText: string;
+    aboveFoldChars: number;
+    aboveFoldLimit: number;
+    isTruncatedAboveFold: boolean;
+    hashtagCount: number;
+    recommendedHashtagRange: string;
+    tips: string[];
 }
 export interface YouTubeMetadata {
     title: string;

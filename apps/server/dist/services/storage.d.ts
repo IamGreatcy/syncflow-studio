@@ -64,6 +64,7 @@ export declare class StorageService {
         id: string;
         storageKey: string;
         optimizedStorageKey?: string | null;
+        customCoverKey?: string | null;
     }, settings: AppSettingsFull): Promise<void>;
     pruneOldCoverCache(maxAgeDays?: number): Promise<number>;
     backupDatabaseToR2(writeBackup: (destPath: string) => void, settings: AppSettingsFull, keepDays?: number): Promise<{

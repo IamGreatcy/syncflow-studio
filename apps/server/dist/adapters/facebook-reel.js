@@ -57,6 +57,50 @@ export function endpoint(version, node, fields) {
         url.searchParams.set('fields', fields);
     return url;
 }
+export function isFacebookObjectMissingError(httpStatus, body) {
+    if (httpStatus === 404)
+        return true;
+    const root = object(body);
+    const graphError = object(root.error);
+    const err = Object.keys(graphError).length > 0 ? graphError : root;
+    const code = number(err.code) ?? number(err.error_code);
+    const subcode = number(err.error_subcode);
+    const message = typeof err.message === 'string' ? err.message : '';
+    if (code === 803)
+        return true;
+    if (code === 100 &&
+        (subcode === 33 || /does not exist|not found|deleted/i.test(message))) {
+        return true;
+    }
+    return false;
+}
+export async function checkFacebookVideoDeletedOnMeta(videoId, token) {
+    const validId = id(videoId);
+    if (!validId || !token)
+        return 'UNVERIFIED';
+    try {
+        const res = await fetch(endpoint(FACEBOOK_REELS_GRAPH_VERSION, validId, 'id,status'), {
+            method: 'GET',
+            redirect: 'error',
+            signal: AbortSignal.timeout(10_000),
+            headers: { Authorization: 'Bearer ' + token },
+        });
+        const raw = object(await res.json().catch(() => null));
+        if (res.ok && raw.id === validId) {
+            if (object(raw.status).video_status === 'deleted') {
+                return 'DELETED';
+            }
+            return 'EXISTS';
+        }
+        if (isFacebookObjectMissingError(res.status, raw)) {
+            return 'DELETED';
+        }
+        return 'UNVERIFIED';
+    }
+    catch {
+        return 'UNVERIFIED';
+    }
+}
 export async function request(url, stage, token, now, init = {}, timeout = 15_000) {
     const at = now.toISOString();
     try {

@@ -1,4 +1,15 @@
-import type { ContentFormat, MediaProbeInfo, Orientation, Platform, ValidationIssue } from './types.js';
+import type { ContentFormat, MediaProbeInfo, Orientation, Platform, PlatformCopyInsight, ValidationIssue } from './types.js';
+export interface PlatformCopyGuide {
+    format: ContentFormat;
+    primarySignalTh: string;
+    titleVisibleChars: number | null;
+    firstLineFoldChars: number;
+    recommendedTotalChars: number;
+    minHashtags: number;
+    maxRecommendedHashtags: number;
+    formulaTh: string;
+}
+export declare const PLATFORM_COPY_GUIDES: Record<ContentFormat, PlatformCopyGuide>;
 export interface FormatSpec {
     format: ContentFormat;
     platform: Platform;
@@ -43,6 +54,11 @@ export declare function detectRecommendedFormats(probe: MediaProbeInfo): {
 };
 export declare function validateVideoCompatibility(format: ContentFormat, probe: MediaProbeInfo): ValidationIssue[];
 export declare function validateFormatMetadata(format: ContentFormat, meta: Record<string, unknown> | undefined, probe?: MediaProbeInfo): ValidationIssue[];
+/**
+ * Evaluates live mobile Above-the-Fold truncation and 2025-2026 platform SEO/algorithm quality
+ * so creators can inspect exactly what viewers see before tapping "...more" and fix weak copy.
+ */
+export declare function analyzePlatformCopy(format: ContentFormat, meta: Record<string, unknown> | undefined): PlatformCopyInsight;
 export interface TikTokChunk {
     index: number;
     start: number;

@@ -18,6 +18,7 @@ export declare class SchedulerEngine {
     private isTickRunning;
     private currentTickPromise;
     private readonly tokenRefreshLocks;
+    private readonly lastTokenRefreshErrors;
     lastTickAt: string | null;
     lastBackupAt: string | null;
     constructor(db: ClipFlowDb, storage: StorageService, liveFacebookReelsEnabled?: boolean);
@@ -41,8 +42,11 @@ export declare class SchedulerEngine {
     verifyFacebookReel(jobId: string, now?: Date): Promise<PublishJob>;
     private requireFacebookReelOwner;
     rescheduleJobExternal(jobId: string, newScheduledAtIso: string, newPrewarmAtIso: string | null, newStrategy: PublishStrategy): Promise<PublishJob>;
+    isFacebookReelDeletedOnMeta(jobId: string): Promise<boolean>;
     cancelJob(jobId: string): Promise<PublishJob>;
-    refreshAccountTokenLocked(accountId: string, maxRemainingMs?: number, now?: Date): Promise<boolean>;
+    refreshAccountTokenLocked(accountId: string, maxRemainingMs?: number, now?: Date, options?: {
+        force?: boolean;
+    }): Promise<boolean>;
     refreshExpiringTokens(now?: Date): Promise<number>;
     private buildContext;
     private executeClaimedJob;

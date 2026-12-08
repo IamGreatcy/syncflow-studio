@@ -554,8 +554,12 @@ export function CalendarView({
               <button
                 type="button"
                 onClick={async () => {
-                  await onDeleteContent(activeSelected.id);
-                  setSelectedContent(null);
+                  try {
+                    await onDeleteContent(activeSelected.id);
+                    setSelectedContent(null);
+                  } catch {
+                    // error toast already surfaced by parent handler
+                  }
                 }}
                 className="apple-btn-destructive"
               >

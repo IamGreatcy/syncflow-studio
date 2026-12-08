@@ -29,9 +29,16 @@ interface SyncCutShot {
 interface SyncCutEpisode {
   id: string;
   title?: string;
+  series?: string;
+  recap?: string;
   updatedAt?: string;
   createdAt?: string;
   sources?: Array<{ title?: string; url?: string }>;
+  storyPlan?: {
+    type?: string;
+    promise?: string;
+    answer?: string;
+  };
   production?: {
     aspectRatio?: string;
     preset?: string;
@@ -42,6 +49,8 @@ interface SyncCutEpisode {
     publishTitle?: string;
     description?: string;
     tags?: string;
+    episodeNumber?: number;
+    isFinale?: boolean;
     coverTime?: number;
     coverDesign?: {
       enabled?: boolean;
@@ -258,7 +267,8 @@ export function getSyncCutCoverPath(
 
 export function extractBriefFromSyncCutEpisode(
   ep: SyncCutEpisode,
-  exportRec?: SyncCutExport | null
+  exportRec?: SyncCutExport | null,
+  allSeriesEpisodes?: SyncCutEpisode[]
 ): MasterBrief {
   const cd = ep.delivery?.coverDesign;
   const coverKicker = stripCoverMarkdown(cd?.kicker ?? '');
@@ -288,17 +298,24 @@ export function extractBriefFromSyncCutEpisode(
     narrations[0] ||
     sanitizedTitle;
 
+  const isNarrativeStory =
+    ep.storyPlan?.type === 'narrative' ||
+    ep.production?.preset === 'cinematic' ||
+    Boolean(ep.series?.trim());
+  const storyPromise = (ep.storyPlan?.promise || '').trim();
+
   const summarySource =
     ep.delivery?.description?.trim() ||
-    narrations.slice(0, 3).join(' ') ||
+    (isNarrativeStory
+      ? storyPromise || narrations.slice(0, 2).join(' ')
+      : narrations.slice(0, 3).join(' ')) ||
     sanitizedTitle;
   const summary =
     summarySource.length > 320
       ? `${summarySource.slice(0, 319).trim()}…`
       : summarySource;
 
-  const keyPoints = narrations
-    .slice(0, 4)
+  const keyPoints = (isNarrativeStory ? narrations.slice(0, 3) : narrations.slice(0, 4))
     .map((n) => (n.length > 90 ? `${n.slice(0, 89).trim()}…` : n));
 
   // Build chapter timestamps if multi-shot >= 25s
@@ -328,7 +345,16 @@ export function extractBriefFromSyncCutEpisode(
     .split(/[\s,]+/)
     .map((t) => t.trim())
     .filter(Boolean);
-  const coreHashtags = rawTags.map((t) => (t.startsWith('#') ? t : `#${t}`));
+  const filteredRawTags = isNarrativeStory
+    ? rawTags.filter((t) => !/^#?สาระน่ารู้$/iu.test(t))
+    : rawTags;
+  const coreHashtags = filteredRawTags.map((t) => (t.startsWith('#') ? t : `#${t}`));
+  if (ep.series?.trim()) {
+    const seriesTag = `#${ep.series.trim().replace(/[^\p{L}\p{M}\p{N}_]+/gu, '')}`;
+    if (seriesTag.length > 2 && !coreHashtags.some((t) => t.toLowerCase() === seriesTag.toLowerCase())) {
+      coreHashtags.unshift(seriesTag);
+    }
+  }
 
   const sources = (ep.sources ?? [])
     .filter((s) => s.title || s.url)
@@ -341,6 +367,28 @@ export function extractBriefFromSyncCutEpisode(
   const hasThai = /[\u0E00-\u0E7F]/.test(combinedSample);
 
   const visualStyle = ep.production?.visualStyle || undefined;
+  const seriesTrimmed = ep.series?.trim() || undefined;
+  let episodeNumber: number | undefined =
+    Number.isInteger(ep.delivery?.episodeNumber) && (ep.delivery?.episodeNumber ?? 0) >= 1
+      ? ep.delivery?.episodeNumber
+      : undefined;
+  if (!episodeNumber && seriesTrimmed) {
+    if (allSeriesEpisodes?.length) {
+      const sameSeries = allSeriesEpisodes
+        .filter((x) => (x.series || '').trim().toLowerCase() === seriesTrimmed.toLowerCase())
+        .sort(
+          (a, b) =>
+            String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+            String(a.id).localeCompare(String(b.id))
+        );
+      const idx = sameSeries.findIndex((x) => x.id === ep.id);
+      episodeNumber = idx >= 0 ? idx + 1 : 1;
+    } else {
+      episodeNumber = 1;
+    }
+  }
+  const isFinale = ep.delivery?.isFinale === true ? true : undefined;
+
   return {
     topic,
     hook,
@@ -349,7 +397,11 @@ export function extractBriefFromSyncCutEpisode(
     cta: '',
     coreHashtags,
     language: hasThai ? 'th' : 'en',
-    tone: 'FRIENDLY',
+    tone: isNarrativeStory ? 'STORY' : 'FRIENDLY',
+    series: seriesTrimmed,
+    episodeNumber,
+    isFinale,
+    storyPromise: storyPromise || undefined,
     timestampsText: timestampsText || undefined,
     transcriptText: transcriptText || undefined,
     coverKicker: coverKicker || undefined,
@@ -467,7 +519,7 @@ export async function importSyncCutEpisode(params: {
     status: 'READY',
   });
 
-  const brief = extractBriefFromSyncCutEpisode(episode, bestExp);
+  const brief = extractBriefFromSyncCutEpisode(episode, bestExp, episodes);
   const templates = db.listTemplates(channelId);
   const gen = await generateMetadataWithAI({
     brief,

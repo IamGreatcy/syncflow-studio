@@ -236,7 +236,11 @@ export class StorageService {
         if (asset.optimizedStorageKey && asset.optimizedStorageKey !== asset.storageKey) {
             await this.deleteFile(asset.optimizedStorageKey, settings);
         }
-        await this.deleteFile(`covers/${asset.id}_cover.jpg`, settings);
+        const defaultCoverKey = `covers/${asset.id}_cover.jpg`;
+        await this.deleteFile(defaultCoverKey, settings);
+        if (asset.customCoverKey && asset.customCoverKey !== defaultCoverKey) {
+            await this.deleteFile(asset.customCoverKey, settings);
+        }
         const thumbDir = path.join(this.thumbnailsDir, asset.id);
         if (fs.existsSync(thumbDir)) {
             await fs.promises.rm(thumbDir, { recursive: true, force: true }).catch(() => { });

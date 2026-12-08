@@ -469,9 +469,14 @@ export function App() {
                     );
                   }}
                   onDeleteContent={async (contentId) => {
-                    await api.deleteContent(contentId);
-                    await loadChannelWork();
-                    notify('success', 'ลบคลิปและคิวงานเรียบร้อย');
+                    try {
+                      await api.deleteContent(contentId);
+                      await loadChannelWork();
+                      notify('success', 'ลบคลิปและคิวงานเรียบร้อย');
+                    } catch (err) {
+                      notify('error', err instanceof Error ? err.message : String(err));
+                      throw err;
+                    }
                   }}
                   onRunJobNow={async (jobId) => {
                     await api.runJobNow(jobId);

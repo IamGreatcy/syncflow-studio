@@ -3,7 +3,7 @@ import path from 'node:path';
 import { getAdapter, tiktokAdapter } from '../adapters/registry.js';
 import { formatTikTokAccountDisplayName } from '../adapters/tiktok.js';
 import { publishViaUnifiedApi } from '../adapters/unified.js';
-import { prepareFacebookReelMedia, runFacebookReel } from '../adapters/facebook-reel.js';
+import { checkFacebookVideoDeletedOnMeta, prepareFacebookReelMedia, runFacebookReel, } from '../adapters/facebook-reel.js';
 import { formatErrorWithCause, isTransientNetworkError, } from '../services/net-resilience.js';
 const MAX_NETWORK_OUTAGE_RETRIES = 72; // ~6 hours at capped 5-minute interval
 export function isOfficialFacebookReel(job) {
@@ -28,6 +28,7 @@ export class SchedulerEngine {
     isTickRunning = false;
     currentTickPromise = null;
     tokenRefreshLocks = new Map();
+    lastTokenRefreshErrors = new Map();
     lastTickAt = null;
     lastBackupAt = null;
     constructor(db, storage, liveFacebookReelsEnabled = true) {
@@ -224,6 +225,25 @@ export class SchedulerEngine {
             lastError: null,
         });
     }
+    async isFacebookReelDeletedOnMeta(jobId) {
+        const job = this.db.getJob(jobId);
+        if (!job || !isOfficialFacebookReel(job))
+            return false;
+        const videoId = job.facebookReel?.videoId ?? job.externalPostId;
+        if (!videoId)
+            return false;
+        const accountData = this.db.getAccountWithSecrets(job.socialAccountId);
+        if (!accountData ||
+            accountData.account.connectionMode !== 'LIVE_OFFICIAL' ||
+            !accountData.accessToken) {
+            return false;
+        }
+        if (job.facebookReel?.pageId &&
+            accountData.account.externalAccountId !== job.facebookReel.pageId) {
+            return false;
+        }
+        return ((await checkFacebookVideoDeletedOnMeta(videoId, accountData.accessToken)) === 'DELETED');
+    }
     async cancelJob(jobId) {
         const job = this.db.getJob(jobId);
         if (!job)
@@ -232,9 +252,36 @@ export class SchedulerEngine {
             throw new Error('งานนี้เผยแพร่สำเร็จแล้ว ไม่สามารถยกเลิกคิวได้');
         }
         if (isOfficialFacebookReel(job)) {
-            this.requireFacebookReelOwner();
-            if (hasFacebookReelIntent(job) || (job.lockedUntil && Date.parse(job.lockedUntil) >= Date.now())) {
+            if (job.lockedUntil && Date.parse(job.lockedUntil) >= Date.now()) {
+                throw new Error('An existing Facebook Reel is currently being processed; wait a moment and try again.');
+            }
+            if (job.status === 'NATIVE_SCHEDULED') {
+                if (!this.liveFacebookReelsEnabled) {
+                    if (await this.isFacebookReelDeletedOnMeta(job.id)) {
+                        this.db.addJobLog(job.id, 'INFO', 'FB_CANCEL_ALREADY_DELETED', 'คลิปนี้ถูกลบออกจาก Facebook ไปแล้ว — ยกเลิกคิวในระบบให้เรียบร้อย');
+                        return this.db.updateJob(job.id, {
+                            status: 'CANCELLED',
+                            lockedUntil: null,
+                            nextRetryAt: null,
+                        });
+                    }
+                    this.requireFacebookReelOwner();
+                }
+            }
+            else if (hasFacebookReelIntent(job)) {
+                if (await this.isFacebookReelDeletedOnMeta(job.id)) {
+                    this.db.addJobLog(job.id, 'INFO', 'FB_CANCEL_ALREADY_DELETED', 'คลิปนี้ถูกลบออกจาก Facebook ไปแล้ว — ยกเลิกคิวในระบบให้เรียบร้อย');
+                    return this.db.updateJob(job.id, {
+                        status: 'CANCELLED',
+                        lockedUntil: null,
+                        nextRetryAt: null,
+                    });
+                }
+                this.requireFacebookReelOwner();
                 throw new Error('An existing Facebook Reel must be managed on Facebook; refreshing its status is safe.');
+            }
+            else {
+                this.requireFacebookReelOwner();
             }
         }
         if (job.status === 'NATIVE_SCHEDULED' && (job.externalPostId || job.facebookReel?.videoId)) {
@@ -255,9 +302,10 @@ export class SchedulerEngine {
         return this.db.updateJob(job.id, {
             status: 'CANCELLED',
             lockedUntil: null,
+            nextRetryAt: null,
         });
     }
-    async refreshAccountTokenLocked(accountId, maxRemainingMs = 24 * 3600_000, now = new Date()) {
+    async refreshAccountTokenLocked(accountId, maxRemainingMs = 24 * 3600_000, now = new Date(), options) {
         const existing = this.tokenRefreshLocks.get(accountId);
         if (existing)
             return existing;
@@ -265,11 +313,22 @@ export class SchedulerEngine {
             const full = this.db.getAccountWithSecrets(accountId);
             if (!full || full.account.connectionMode !== 'LIVE_OFFICIAL')
                 return false;
-            if (!full.account.tokenExpiresAt || !full.refreshToken)
+            if (!full.refreshToken)
                 return false;
-            const expMs = new Date(full.account.tokenExpiresAt).getTime();
-            if (expMs - now.getTime() > maxRemainingMs)
-                return false;
+            const isLegacyYouTubeNoExpiry = full.account.platform === 'YOUTUBE' && !full.account.tokenExpiresAt;
+            if (isLegacyYouTubeNoExpiry && !options?.force) {
+                const updatedMs = new Date(full.account.updatedAt).getTime();
+                if (Number.isFinite(updatedMs) && now.getTime() - updatedMs < 45 * 60_000) {
+                    return false;
+                }
+            }
+            else if (!options?.force) {
+                if (!full.account.tokenExpiresAt)
+                    return false;
+                const expMs = new Date(full.account.tokenExpiresAt).getTime();
+                if (expMs - now.getTime() > maxRemainingMs)
+                    return false;
+            }
             const adapter = getAdapter(full.account.platform);
             if (!adapter.refreshAccessToken)
                 return false;
@@ -282,9 +341,13 @@ export class SchedulerEngine {
                     tokenExpiresAt: nextTokens.expiresAt ?? null,
                     status: 'CONNECTED',
                 });
+                this.lastTokenRefreshErrors.delete(accountId);
                 return true;
             }
             catch (err) {
+                const errMsg = formatErrorWithCause(err);
+                this.lastTokenRefreshErrors.set(accountId, errMsg);
+                console.warn(`[Scheduler] Token refresh failed for ${accountId}: ${errMsg}`);
                 if (!isTransientNetworkError(err)) {
                     this.db.updateAccount(accountId, { status: 'NEEDS_REAUTH' });
                 }
@@ -302,11 +365,21 @@ export class SchedulerEngine {
         for (const acc of accounts) {
             if (acc.connectionMode !== 'LIVE_OFFICIAL')
                 continue;
-            if (!acc.tokenExpiresAt)
+            if (!acc.hasRefreshToken)
                 continue;
-            const expMs = new Date(acc.tokenExpiresAt).getTime();
-            if (expMs - now.getTime() > 24 * 3600_000)
-                continue;
+            if (!acc.tokenExpiresAt) {
+                if (acc.platform !== 'YOUTUBE')
+                    continue;
+                const updatedMs = new Date(acc.updatedAt).getTime();
+                if (Number.isFinite(updatedMs) && now.getTime() - updatedMs < 45 * 60_000) {
+                    continue;
+                }
+            }
+            else {
+                const expMs = new Date(acc.tokenExpiresAt).getTime();
+                if (expMs - now.getTime() > 24 * 3600_000)
+                    continue;
+            }
             if (await this.refreshAccountTokenLocked(acc.id, 24 * 3600_000, now)) {
                 refreshed++;
             }
@@ -359,23 +432,49 @@ export class SchedulerEngine {
             thumbnailPath = candidate;
         }
         const hasCustomCover = Boolean(customCoverPath && fs.existsSync(customCoverPath));
-        // Refresh token right before execution if expiring within 60 minutes (per-account mutex prevents refresh races)
+        // Refresh token right before execution if expiring within 60 minutes (or legacy YouTube without tokenExpiresAt / recovering NEEDS_REAUTH)
         if (accountData.account.connectionMode === 'LIVE_OFFICIAL' &&
-            accountData.account.tokenExpiresAt &&
             accountData.refreshToken) {
-            const expMs = new Date(accountData.account.tokenExpiresAt).getTime();
-            if (expMs - Date.now() < 60 * 60_000) {
-                await this.refreshAccountTokenLocked(accountData.account.id, 60 * 60_000);
+            const needsRecovery = accountData.account.status === 'NEEDS_REAUTH';
+            const isLegacyYouTubeNoExpiry = accountData.account.platform === 'YOUTUBE' && !accountData.account.tokenExpiresAt;
+            const updatedMs = new Date(accountData.account.updatedAt).getTime();
+            const legacyStale = isLegacyYouTubeNoExpiry &&
+                (!Number.isFinite(updatedMs) || Date.now() - updatedMs >= 45 * 60_000);
+            const expMs = accountData.account.tokenExpiresAt
+                ? new Date(accountData.account.tokenExpiresAt).getTime()
+                : null;
+            const expiringSoon = expMs !== null && expMs - Date.now() < 60 * 60_000;
+            if (needsRecovery || legacyStale || expiringSoon) {
+                await this.refreshAccountTokenLocked(accountData.account.id, 60 * 60_000, new Date(), needsRecovery ? { force: true } : undefined);
             }
         }
         const latestAccountData = this.db.getAccountWithSecrets(job.socialAccountId) ?? accountData;
         const accessToken = latestAccountData.accessToken;
         const refreshToken = latestAccountData.refreshToken;
+        if (latestAccountData.account.connectionMode === 'LIVE_OFFICIAL' &&
+            latestAccountData.account.platform === 'YOUTUBE') {
+            const tokenExpired = Boolean(latestAccountData.account.tokenExpiresAt) &&
+                new Date(latestAccountData.account.tokenExpiresAt).getTime() <= Date.now();
+            if (latestAccountData.account.status === 'NEEDS_REAUTH' ||
+                (tokenExpired && !refreshToken)) {
+                const refreshErr = this.lastTokenRefreshErrors.get(job.socialAccountId);
+                const detail = refreshErr ? ` (${refreshErr})` : '';
+                const authErr = new Error(`YouTube OAuth Token หมดอายุหรือถูกเพิกถอนแล้ว${detail} — กรุณาไปที่ "ช่อง & บัญชี" แล้วกดเชื่อมต่อบัญชี "${latestAccountData.account.accountName}" ใหม่ (และตรวจสอบ Google Cloud Consent Screen ให้เป็น In production เพื่อไม่ให้หมดอายุทุก 7 วัน)`);
+                authErr.code = 'NEEDS_REAUTH';
+                throw authErr;
+            }
+        }
         return {
             job,
-            account: accountData.account,
+            account: latestAccountData.account,
             accessToken,
             refreshToken,
+            refreshAccessToken: async () => {
+                const ok = await this.refreshAccountTokenLocked(job.socialAccountId, 0, new Date(), { force: true });
+                if (!ok)
+                    return null;
+                return this.db.getAccountWithSecrets(job.socialAccountId)?.accessToken ?? null;
+            },
             asset,
             localFilePath,
             thumbnailPath,
@@ -544,11 +643,20 @@ export class SchedulerEngine {
         catch (err) {
             const errorMsg = formatErrorWithCause(err);
             const isNetTransient = isTransientNetworkError(err);
+            const errCode = err?.code;
+            const isAuthFatal = errCode === 'NEEDS_REAUTH' ||
+                /UNAUTHENTICATED|Invalid Credentials|invalid_grant|Token has been expired or revoked/i.test(errorMsg);
+            if (isAuthFatal) {
+                const acc = this.db.getAccount(job.socialAccountId);
+                if (acc && acc.connectionMode === 'LIVE_OFFICIAL') {
+                    this.db.updateAccount(job.socialAccountId, { status: 'NEEDS_REAUTH' });
+                }
+            }
             const nextRetryCount = job.retryCount + 1;
             const effectiveMaxRetries = isNetTransient
                 ? Math.max(job.maxRetries, MAX_NETWORK_OUTAGE_RETRIES)
                 : job.maxRetries;
-            const canRetry = !forcePublishNow && nextRetryCount <= effectiveMaxRetries;
+            const canRetry = !isAuthFatal && !forcePublishNow && nextRetryCount <= effectiveMaxRetries;
             const safeRecoveryStatus = initialStatus === 'NATIVE_SCHEDULED'
                 ? 'NATIVE_SCHEDULED'
                 : initialStatus === 'READY_TO_PUBLISH'

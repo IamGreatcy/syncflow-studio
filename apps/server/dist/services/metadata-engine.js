@@ -39,38 +39,108 @@ function packYouTubeTags(candidates, maxChars = 490) {
     }
     return result;
 }
+const thaiWordSegmenter = new Intl.Segmenter('th', { granularity: 'word' });
 function clampString(str, maxChars) {
     const s = str.trim();
     if (s.length <= maxChars)
         return s;
-    const slice = s.slice(0, Math.max(0, maxChars - 1));
-    // Prefer breaking at last whitespace if it doesn't shrink excessively
-    const lastSpace = slice.lastIndexOf(' ');
-    const cleanCut = lastSpace >= Math.floor(maxChars * 0.55) ? slice.slice(0, lastSpace) : slice;
+    const budget = Math.max(0, maxChars - 1);
+    // Use Thai-aware word segmentation so Thai titles/captions never slice mid-word or detach tone marks
+    let bestCut = 0;
+    for (const seg of thaiWordSegmenter.segment(s)) {
+        const end = seg.index + seg.segment.length;
+        if (end <= budget) {
+            bestCut = end;
+        }
+        else {
+            break;
+        }
+    }
+    const cleanCut = bestCut >= Math.floor(maxChars * 0.5)
+        ? s.slice(0, bestCut)
+        : s.slice(0, budget);
     return `${cleanCut.trimEnd()}…`;
 }
+export function inferContentGenre(brief) {
+    const sample = `${brief.series ?? ''} ${brief.topic} ${brief.hook} ${brief.storyPromise ?? ''} ${brief.summary}`;
+    if (/หอพักหลอน|สยองขวัญ|หลอน|ผี|วิญญาณ|อาถรรพ์|ลี้ลับ|สิ่งลี้ลับ|เรื่องผี|ขนหัวลุก|ห้อง\s*404|ตีสอง.*เคาะ|ห้ามเปิดประตู|\b(?:horror|haunted|ghost|creepy|paranormal|spooky|thriller)\b/iu.test(sample)) {
+        return 'HORROR_MYSTERY';
+    }
+    if (brief.tone === 'STORY' ||
+        Boolean(brief.series?.trim()) ||
+        /\bEP\.?\s*\d+|ตอนที่\s*\d+|ซีรีส์|เรื่องสั้น|นิยาย|ภาคต่อ/iu.test(sample)) {
+        return 'STORY_SERIES';
+    }
+    if (brief.tone === 'EDUCATIONAL' ||
+        /ทำไม|ความลับ|ประวัติ|ตำนาน|รู้หรือไม่|รู้ไหม|ที่มา|วิทยาศาสตร์|จิตวิทยา|ความจริง|อธิบาย|เจาะลึก|สาระ|ความรู้|\b(?:why|history|science|explained|origin|fact|psychology|how\s+it\s+works)\b/iu.test(sample)) {
+        return 'EDUCATIONAL';
+    }
+    return 'GENERAL';
+}
+const EDUCATION_TEMPLATE_HASHTAGS = new Set([
+    '#สาระน่ารู้',
+    '#ความรู้รอบตัว',
+    '#สาระดีๆ',
+    '#แชร์ความรู้',
+    '#เล่าเรื่องน่ารู้',
+    '#เรื่องน่ารู้',
+    '#สาระความรู้',
+]);
+function deriveGenreFallbackHashtags(brief, genre) {
+    const tags = [];
+    if (brief.series?.trim()) {
+        const cleanSeries = brief.series.trim().replace(/[^\p{L}\p{M}\p{N}_]+/gu, '');
+        if (cleanSeries.length >= 2 && cleanSeries.length <= 28) {
+            tags.push(`#${cleanSeries}`);
+        }
+    }
+    if (genre === 'HORROR_MYSTERY') {
+        tags.push('#เรื่องเล่าสยองขวัญ', '#เรื่องผี', '#หอพักหลอน');
+        if (brief.visualStyle === 'stickman3d')
+            tags.push('#การ์ตูนสติ๊กแมน');
+    }
+    else if (genre === 'STORY_SERIES') {
+        tags.push('#เรื่องสั้น', '#เล่าเรื่อง');
+        if (brief.visualStyle === 'stickman3d')
+            tags.push('#การ์ตูนสติ๊กแมน');
+    }
+    else if (genre === 'EDUCATIONAL') {
+        tags.push('#ความรู้รอบตัว', '#สาระน่ารู้');
+    }
+    return tags;
+}
 /**
- * Ensures short-form overlay captions (TikTok, IG Reels, FB Reels) stay compact (2-3 tight lines)
- * so they remain readable above the "...more" fold and never cover the lower third of vertical video.
+ * Structures short-form captions (TikTok, IG Reels, FB Reels) into an algorithm-native
+ * Above-the-Fold layout:
+ * - Line 1 (<= maxFirstLineChars): Primary Search Keyword + Hook visible BEFORE "...more"
+ * - Line 2 (optional): Engagement CTA / search context (no wall of text)
+ * - Final Line: 2-5 targeted niche hashtags strictly at the bottom (never polluting Line 1)
  */
 function compactShortOverlayCaption(params) {
     const cleaned = sanitizeCaptionForFormat(params.rawText, params.format, params.maxHashtags);
     const rawTags = extractHashtags(cleaned).slice(0, params.maxHashtags);
     const tagLine = rawTags.join(' ');
-    const bodyWithoutTags = cleaned
+    const bodyLines = cleaned
         .replace(/(^|\s)#[^\s#]+/g, ' ')
         .replace(/[ \t]+/g, ' ')
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean)
-        .slice(0, 2)
-        .join('\n');
+        .slice(0, 2);
+    if (bodyLines.length > 0 && params.maxFirstLineChars) {
+        bodyLines[0] = clampString(bodyLines[0], params.maxFirstLineChars);
+    }
+    const bodyWithoutTags = bodyLines.join('\n');
     if (!tagLine) {
         return clampString(bodyWithoutTags, params.maxTotalChars);
     }
     const separator = '\n';
-    const maxBodyChars = Math.max(40, params.maxTotalChars - tagLine.length - separator.length);
-    const compactBody = clampString(bodyWithoutTags, maxBodyChars);
+    const maxBodyChars = Math.max(45, params.maxTotalChars - tagLine.length - separator.length);
+    const compactBody = bodyWithoutTags.length <= maxBodyChars
+        ? bodyWithoutTags
+        : bodyLines.length >= 2
+            ? `${bodyLines[0]}\n${clampString(bodyLines[1], Math.max(24, maxBodyChars - bodyLines[0].length - 1))}`
+            : clampString(bodyWithoutTags, maxBodyChars);
     return compactBody ? `${compactBody}${separator}${tagLine}` : tagLine;
 }
 const GENERIC_SPAM_HASHTAGS = new Set([
@@ -159,9 +229,19 @@ export function inferYouTubeCategoryId(brief, tpl) {
     if (typeof tplCat === 'string' && /^\d{1,2}$/.test(tplCat.trim())) {
         return tplCat.trim();
     }
-    const sample = `${brief.topic} ${brief.hook} ${brief.summary}`;
-    if (brief.tone === 'EDUCATIONAL' ||
-        /ทำไม|ความลับ|ประวัติ|ตำนาน|รู้หรือไม่|รู้ไหม|ที่มา|วิทยาศาสตร์|จิตวิทยา|ความจริง|อธิบาย|เจาะลึก|สาระ|ความรู้|\b(?:why|history|science|explained|origin|fact|psychology|how\s+it\s+works)\b/iu.test(sample)) {
+    const genre = inferContentGenre(brief);
+    const sample = `${brief.series ?? ''} ${brief.topic} ${brief.hook} ${brief.summary}`;
+    const isAnimatedStyle = /^(?:stickman3d|illustration|2d|anime|cartoon|motion|handmade)$/i.test(brief.visualStyle || '');
+    if (genre === 'HORROR_MYSTERY' || genre === 'STORY_SERIES') {
+        return isAnimatedStyle ? '1' : '24';
+    }
+    if (/วิทยาศาสตร์|เทคโนโลยี|ฟิสิกส์|อวกาศ|คอมพิวเตอร์|\b(?:science|tech|ai|physics|space)\b/iu.test(sample) &&
+        !/ประวัติศาสตร์|โบราณ|โรมัน|อียิปต์|เหรียญ/iu.test(sample)) {
+        return '28';
+    }
+    if (genre === 'EDUCATIONAL' ||
+        brief.tone === 'EDUCATIONAL' ||
+        /ทำไม|ความลับ|ประวัติ|ตำนาน|รู้หรือไม่|รู้ไหม|ที่มา|จิตวิทยา|ความจริง|อธิบาย|เจาะลึก|สาระ|ความรู้|\b(?:why|history|explained|origin|fact|psychology|how\s+it\s+works)\b/iu.test(sample)) {
         return '27';
     }
     if (brief.tone === 'ENTERTAINING' ||
@@ -170,11 +250,122 @@ export function inferYouTubeCategoryId(brief, tpl) {
     }
     return '22';
 }
-function pickContextualEngagementCta(topic, format, language) {
-    const seed = `${topic}:${format}`;
+const EXISTING_EP_RE = /\bEP\.?\s*\d+\b|ตอนที่\s*\d+/iu;
+function formatEpMarker(brief) {
+    const n = brief.episodeNumber;
+    if (!Number.isInteger(n) || (n ?? 0) < 1)
+        return '';
+    return brief.isFinale ? `EP.${n} (จบ)` : `EP.${n}`;
+}
+/**
+ * Front-load the hook/keyword for maximum mobile CTR, then append a crisp EP marker
+ * (`| EP.1` or `| Series EP.1` when space permits) without ever duplicating an existing EP tag.
+ */
+function applyEpTitleFormat(rawTitle, brief, maxLength, includeSeriesIfFits = false) {
+    const clean = cleanNoAngleBrackets(rawTitle).replace(/\s+/g, ' ').trim();
+    const badge = formatEpMarker(brief);
+    if (!badge)
+        return clampString(clean, maxLength);
+    if (EXISTING_EP_RE.test(clean))
+        return clampString(clean, maxLength);
+    const series = (brief.series ?? '').trim();
+    const hasSeries = Boolean(series) && clean.toLowerCase().includes(series.toLowerCase());
+    const fullSuffix = includeSeriesIfFits && series && !hasSeries ? ` | ${series} ${badge}` : ` | ${badge}`;
+    const shortSuffix = ` | ${badge}`;
+    if (clean.length + fullSuffix.length <= maxLength) {
+        return `${clean}${fullSuffix}`;
+    }
+    if (clean.length + shortSuffix.length <= maxLength) {
+        return `${clean}${shortSuffix}`;
+    }
+    const budget = Math.max(12, maxLength - shortSuffix.length);
+    return `${clean.slice(0, budget).trimEnd()}${shortSuffix}`;
+}
+/**
+ * Prefix TikTok / IG Reels Line 1 with a compact EP marker (`EP.1 — ...`) when not already present,
+ * keeping the searchable hook immediately visible above "...เพิ่มเติม".
+ */
+function applyEpCaptionLead(rawLead, brief, maxFirstLineChars) {
+    const clean = cleanNoAngleBrackets(rawLead).replace(/\s+/g, ' ').trim();
+    const badge = formatEpMarker(brief);
+    if (!badge)
+        return clampString(clean, maxFirstLineChars);
+    if (EXISTING_EP_RE.test(clean))
+        return clampString(clean, maxFirstLineChars);
+    const prefix = `${badge} `;
+    return clampString(`${prefix}${clean}`, maxFirstLineChars);
+}
+function pickContextualEngagementCta(topic, format, language, genre = 'GENERAL', episodeNumber, isFinale) {
+    const seed = `${topic}:${format}:${genre}:${episodeNumber ?? 0}:${isFinale ? 1 : 0}`;
     let hash = 0;
     for (let i = 0; i < seed.length; i++) {
         hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+    }
+    const nextEpLabel = Number.isInteger(episodeNumber) && (episodeNumber ?? 0) >= 1
+        ? `EP.${episodeNumber + 1}`
+        : 'ตอนต่อไป';
+    if (language !== 'en' && (genre === 'HORROR_MYSTERY' || genre === 'STORY_SERIES')) {
+        if (isFinale) {
+            const finalePool = {
+                YOUTUBE_SHORTS: [
+                    'จบครบทุกตอนแล้ว! ย้อนดูตั้งแต่ EP.1 ที่หน้าช่อง แล้วเมนต์บอกหน่อยว่าหักมุมไหม!',
+                    'ตอนจบเป็นไปตามที่เดาไว้ไหม? คอมเมนต์คุยกันแล้วกดติดตามรอเรื่องใหม่!',
+                ],
+                YOUTUBE_LONG: [
+                    'จบครบทุกตอนแล้วครับ ใครเพิ่งมาดูย้อนชมตั้งแต่ EP.1 ได้ที่หน้าช่อง และคอมเมนต์คุยกันได้เลย',
+                    'ตอนจบของเรื่องนี้เป็นไปตามที่คาดไว้ไหม? กด Subscribe รอซีรีส์เรื่องต่อไปครับ',
+                ],
+                TIKTOK: [
+                    'จบครบทุกตอนแล้ว! ใครเพิ่งมาดูย้อนดูตั้งแต่ EP.1 ที่หน้าช่องเลย 👇',
+                    'ตอนจบหักมุมตามที่เดาไหม? เมนต์คุยกันแล้วกดติดตามรอเรื่องใหม่ 👇',
+                ],
+                INSTAGRAM_REELS: [
+                    'จบครบทุกตอนแล้ว! กด Save ไว้ดูซ้ำตั้งแต่ EP.1 หรือส่งต่อให้เพื่อนดูเลย',
+                    'ตอนจบเป็นไปตามที่เดาไหม? แท็กเพื่อนมาคุยกันแล้วกดติดตามรอซีรีส์ใหม่!',
+                ],
+                FACEBOOK_REELS: [
+                    'จบครบทุกตอนแล้ว! ย้อนดูตั้งแต่ EP.1 ที่หน้าเพจ แล้วมาคุยกันในคอมเมนต์ครับ',
+                    'ตอนจบตรงกับที่เดาไว้ไหม? กดแชร์ให้เพื่อนสายเรื่องหลอนมาดูกันครับ!',
+                ],
+                FACEBOOK_VIDEO: [
+                    'จบครบทุกตอนแล้วครับ ใครเพิ่งเข้ามาดูสามารถย้อนรับชมตั้งแต่ EP.1 ได้ที่หน้าเพจเลยครับ',
+                ],
+            };
+            const pool = finalePool[format];
+            return pool[hash % pool.length];
+        }
+        const horrorPool = {
+            YOUTUBE_SHORTS: [
+                `ถ้าเป็นคุณจะกล้าเปิดประตูไหม? เมนต์ไว้แล้วกดติดตามรอ ${nextEpLabel}!`,
+                `คิดว่าความจริงเบื้องหลังคืออะไร? เดาไว้ใต้คลิปแล้วกดติดตามรอ ${nextEpLabel}!`,
+                `ขนลุกตรงฉากไหนสุด คอมเมนต์บอกกันแล้วรอชม ${nextEpLabel} ครับ`,
+            ],
+            YOUTUBE_LONG: [
+                `คุณเดาตอนจบของเรื่องนี้ว่ายังไง คอมเมนต์แลกเปลี่ยนและกด Subscribe รอ ${nextEpLabel} ครับ`,
+                `มีจุดสังเกตไหนที่ซ่อนอยู่ในตอนนี้บ้าง มาช่วยกันไขปริศนาก่อนดู ${nextEpLabel} ในคอมเมนต์ครับ`,
+            ],
+            TIKTOK: [
+                `ถ้าเป็นคุณจะกล้าเปิดประตูไหม? เมนต์บอกหน่อยแล้วรอ ${nextEpLabel} 👇`,
+                `ดูจบแล้วสะดุ้งตรงไหนสุด? เดาต่อ ${nextEpLabel} ในคอมเมนต์ 👇`,
+                `คิดว่าใครอยู่เบื้องหลังเรื่องนี้? เมนต์ทฤษฎีของคุณไว้รอ ${nextEpLabel} 👇`,
+            ],
+            INSTAGRAM_REELS: [
+                `ส่งให้เพื่อนขี้กลัวดูตอนกลางคืน! กด Save ไว้รอ ${nextEpLabel}`,
+                `ถ้าเจอแบบนี้จะอยู่ต่อหรือย้ายหนี? แท็กเพื่อนมาเดา ${nextEpLabel} เลย`,
+                `กด Save เก็บไว้ดูซ้ำ แล้วกดติดตามรอ ${nextEpLabel}!`,
+            ],
+            FACEBOOK_REELS: [
+                `ถ้าเป็นคุณจะกล้าอยู่ต่อไหม? คอมเมนต์เดา ${nextEpLabel} กันครับ!`,
+                `เคยเจอเหตุการณ์แปลกๆ แบบนี้ไหม? มาแชร์กันแล้วรอติดตาม ${nextEpLabel}`,
+                `เดา ${nextEpLabel} กันถูกไหมครับ? กดแชร์ให้เพื่อนสายเรื่องหลอนมาช่วยกันเดา!`,
+            ],
+            FACEBOOK_VIDEO: [
+                `คุณเดาจุดหักมุมของ ${nextEpLabel} ยังไงบ้าง คอมเมนต์คุยกันหรือแชร์ให้เพื่อนมาดูด้วยกันครับ`,
+                `เคยเจอเรื่องชวนขนลุกแบบนี้บ้างไหม มาเล่าสู่กันฟังแล้วรอชม ${nextEpLabel} ครับ`,
+            ],
+        };
+        const pool = horrorPool[format];
+        return pool[hash % pool.length];
     }
     const thPool = {
         YOUTUBE_SHORTS: [
@@ -312,6 +503,9 @@ export function generateMetadataDeterministic(params) {
         'คิดเห็นยังไง คอมเมนต์คุยกันได้เลยครับ!',
         'เห็นด้วยไหมครับ? คอมเมนต์แลกเปลี่ยนมุมมองกันได้เลย หรือแชร์ต่อให้คนใกล้ตัว!',
     ]);
+    const genre = inferContentGenre(brief);
+    const genreFallbackTags = deriveGenreFallbackHashtags(brief, genre);
+    const isStoryLike = genre === 'HORROR_MYSTERY' || genre === 'STORY_SERIES';
     for (const format of formats) {
         const tpl = tplMap.get(format);
         const customTemplateCta = tpl?.defaultCta && !GENERIC_SEEDED_CTAS.has(tpl.defaultCta.trim())
@@ -319,35 +513,40 @@ export function generateMetadataDeterministic(params) {
             : '';
         const cta = briefCta ||
             customTemplateCta ||
-            pickContextualEngagementCta(topic, format, brief.language);
+            pickContextualEngagementCta(topic, format, brief.language, genre, brief.episodeNumber, brief.isFinale);
         const ytCategoryId = inferYouTubeCategoryId(brief, tpl);
+        const safeTemplateHashtags = isStoryLike
+            ? (tpl?.defaultHashtags ?? []).filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+            : (tpl?.defaultHashtags ?? []);
+        const safeTemplateTags = isStoryLike
+            ? (tpl?.defaultTags ?? []).filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+            : (tpl?.defaultTags ?? []);
         if (format === 'YOUTUBE_SHORTS') {
-            // Mobile Shorts overlays Title at bottom-left (~40-55 chars visible on 1-2 lines before obstructing frame)
+            // Keep Shorts Title clean, high-CTR, and keyword front-loaded (<=55 chars) WITHOUT wasting
+            // precious visible title characters on "#Shorts" — place #Shorts cleanly in description instead.
             const baseShortTitle = coverTitlePart.length >= 6 ? coverTitlePart : hook;
-            const rawTitle = cleanNoAngleBrackets(`${tpl?.titlePrefix ?? ''}${baseShortTitle}${tpl?.titleSuffix ?? ''}`);
-            const hasShortsTag = /#shorts/i.test(rawTitle);
-            const titleWithTag = hasShortsTag
-                ? rawTitle
-                : rawTitle.length <= 44
-                    ? `${rawTitle} #Shorts`
-                    : rawTitle;
-            const title = clampString(titleWithTag, 55);
+            const rawTitle = cleanNoAngleBrackets(`${tpl?.titlePrefix ?? ''}${baseShortTitle}${tpl?.titleSuffix ?? ''}`).replace(/\s*#shorts\b/gi, '').trim();
+            const title = applyEpTitleFormat(rawTitle || topic, brief, 55, true);
             const parts = [];
             if (tpl?.descriptionHeader)
                 parts.push(tpl.descriptionHeader);
-            // Shorts Description lives inside the drawer (not overlaid), yet concise SEO line converts best
-            const conciseSummary = summary && summary !== baseShortTitle
-                ? clampString(summary, 150)
-                : hook !== baseShortTitle
-                    ? clampString(hook, 120)
-                    : '';
+            const epBadge = formatEpMarker(brief);
+            if (brief.series?.trim() && epBadge) {
+                parts.push(`${brief.series.trim()} — ${epBadge}`);
+            }
+            const conciseSummary = brief.storyPromise?.trim() ||
+                (summary && summary !== baseShortTitle
+                    ? clampString(summary, 220)
+                    : hook !== baseShortTitle
+                        ? clampString(hook, 160)
+                        : '');
             if (conciseSummary)
                 parts.push(conciseSummary);
-            const shortCta = clampString(cta, 65);
+            const shortCta = clampString(cta, 85);
             parts.push(shortCta);
             if (shortSourcesLine)
-                parts.push(clampString(shortSourcesLine, 120));
-            const hashLine = buildHashtagLine('YOUTUBE_SHORTS', briefHashtags, tpl?.defaultHashtags ?? [], ['#Shorts'], 3);
+                parts.push(clampString(shortSourcesLine, 140));
+            const hashLine = buildHashtagLine('YOUTUBE_SHORTS', briefHashtags, safeTemplateHashtags, ['#Shorts', ...genreFallbackTags], 4);
             if (hashLine)
                 parts.push(hashLine);
             const description = truncateUtf8Bytes(cleanNoAngleBrackets(parts.filter(Boolean).join('\n')), 4950);
@@ -355,8 +554,8 @@ export function generateMetadataDeterministic(params) {
                 topic,
                 coverTitlePart,
                 keyPoints,
-                briefHashtags,
-                templateTags: tpl?.defaultTags ?? [],
+                briefHashtags: [...briefHashtags, ...genreFallbackTags],
+                templateTags: safeTemplateTags,
                 isShort: true,
             });
             result.YOUTUBE_SHORTS = {
@@ -378,14 +577,18 @@ export function generateMetadataDeterministic(params) {
                     ? `${topic} — Explained`
                     : `${topic} (สรุปเข้าใจง่าย)`;
             const rawTitle = cleanNoAngleBrackets(`${tpl?.titlePrefix ?? ''}${seoBase}${tpl?.titleSuffix ?? ''}`);
-            const title = clampString(rawTitle, 72);
+            const title = applyEpTitleFormat(rawTitle, brief, 70, true);
             const parts = [];
             if (tpl?.descriptionHeader)
                 parts.push(tpl.descriptionHeader);
+            const epBadgeLong = formatEpMarker(brief);
+            if (brief.series?.trim() && epBadgeLong) {
+                parts.push(`${brief.series.trim()} — ${epBadgeLong}`);
+            }
             parts.push(hook && summary !== hook
-                ? `${clampString(hook, 100)}\n${clampString(summary, 280)}`
+                ? `${clampString(hook, 110)}\n${clampString(summary, 280)}`
                 : clampString(summary, 300));
-            if (keyPoints.length > 0) {
+            if (keyPoints.length > 0 && !isStoryLike) {
                 const heading = brief.language === 'en' ? '📌 Takeaways:' : '📌 สรุปประเด็นสำคัญ:';
                 parts.push(`${heading}\n${keyPoints
                     .slice(0, 4)
@@ -401,7 +604,7 @@ export function generateMetadataDeterministic(params) {
                 parts.push(sourcesBlock);
             if (tpl?.descriptionFooter)
                 parts.push(tpl.descriptionFooter);
-            const hashLine = buildHashtagLine('YOUTUBE_LONG', briefHashtags, tpl?.defaultHashtags ?? [], [], 3);
+            const hashLine = buildHashtagLine('YOUTUBE_LONG', briefHashtags, safeTemplateHashtags, genreFallbackTags, 3);
             if (hashLine)
                 parts.push(hashLine);
             const description = truncateUtf8Bytes(cleanNoAngleBrackets(parts.join('\n\n')), 4950);
@@ -409,8 +612,8 @@ export function generateMetadataDeterministic(params) {
                 topic,
                 coverTitlePart,
                 keyPoints,
-                briefHashtags,
-                templateTags: tpl?.defaultTags ?? [],
+                briefHashtags: [...briefHashtags, ...genreFallbackTags],
+                templateTags: safeTemplateTags,
                 isShort: false,
             });
             result.YOUTUBE_LONG = {
@@ -426,16 +629,19 @@ export function generateMetadataDeterministic(params) {
             };
         }
         if (format === 'TIKTOK') {
-            // TikTok overlays caption directly over lower video frame (cuts off at ~80-95 chars).
-            // Keep to 2 concise lines (<= 165 chars) so visuals & subtitles stay completely clear!
-            const tiktokLead = hook && hook !== coverTitlePart ? hook : coverHookPart || topic;
+            // TikTok 2026 SEO: Line 1 (<=75 chars) front-loads searchable keyword + hook BEFORE "...more",
+            // Line 2 adds engagement question/search context, Line 3 places 3-5 niche hashtags at bottom.
+            const tiktokLeadRaw = brief.storyPromise?.trim() ||
+                (hook && hook !== coverTitlePart ? hook : coverHookPart || topic);
+            const tiktokLead = applyEpCaptionLead(tiktokLeadRaw, brief, 76);
             const tiktokCta = cta;
-            const hashLine = buildHashtagLine('TIKTOK', briefHashtags, tpl?.defaultHashtags ?? [], [], 3);
+            const hashLine = buildHashtagLine('TIKTOK', briefHashtags, safeTemplateHashtags, genreFallbackTags, 4);
             const caption = compactShortOverlayCaption({
-                rawText: `${clampString(tiktokLead, 72)}\n${clampString(tiktokCta, 55)}\n${hashLine}`,
+                rawText: `${tiktokLead}\n${clampString(tiktokCta, 95)}\n${hashLine}`,
                 format: 'TIKTOK',
-                maxTotalChars: 170,
-                maxHashtags: 4,
+                maxTotalChars: 280,
+                maxHashtags: 5,
+                maxFirstLineChars: 78,
             });
             result.TIKTOK = {
                 caption,
@@ -450,15 +656,18 @@ export function generateMetadataDeterministic(params) {
             };
         }
         if (format === 'INSTAGRAM_REELS') {
-            // IG Reels cuts before "...more" around ~65-85 chars and dims lower video when expanded.
-            const igLead = hook && hook !== coverTitlePart ? hook : coverHookPart || topic;
+            // IG Reels 2026: Line 1 <=80 chars above "...more", Line 2 DM-share/Save CTA, strictly 3-5 tags.
+            const igLeadRaw = brief.storyPromise?.trim() ||
+                (hook && hook !== coverTitlePart ? hook : coverHookPart || topic);
+            const igLead = applyEpCaptionLead(igLeadRaw, brief, 80);
             const igCta = cta;
-            const hashLine = buildHashtagLine('INSTAGRAM_REELS', briefHashtags, tpl?.defaultHashtags ?? [], [], 3);
+            const hashLine = buildHashtagLine('INSTAGRAM_REELS', briefHashtags, safeTemplateHashtags, genreFallbackTags, 4);
             const caption = compactShortOverlayCaption({
-                rawText: `${clampString(igLead, 68)}\n${clampString(igCta, 50)}\n${hashLine}`,
+                rawText: `${igLead}\n${clampString(igCta, 85)}\n${hashLine}`,
                 format: 'INSTAGRAM_REELS',
-                maxTotalChars: 170,
-                maxHashtags: 4,
+                maxTotalChars: 250,
+                maxHashtags: 5,
+                maxFirstLineChars: 82,
             });
             result.INSTAGRAM_REELS = {
                 caption,
@@ -468,20 +677,32 @@ export function generateMetadataDeterministic(params) {
             };
         }
         if (format === 'FACEBOOK_REELS') {
-            // Meta Reels renders title + description compactly at the bottom-left overlay; keep both ultra-crisp
-            const title = clampString(`${tpl?.titlePrefix ?? ''}${coverTitlePart}${tpl?.titleSuffix ?? ''}`, 48);
-            const fbHook = summary && summary !== coverTitlePart
-                ? summary
-                : hook !== coverTitlePart
-                    ? hook
-                    : coverHookPart || topic;
-            const fbCta = cta;
-            const hashLine = buildHashtagLine('FACEBOOK_REELS', briefHashtags, tpl?.defaultHashtags ?? [], [], 3);
+            // Meta FB Reels: Title (<=48 chars) and Description MUST NOT repeat each other;
+            // Description opens with a relatable tease/discussion prompt + 2-4 niche tags at bottom.
+            const title = applyEpTitleFormat(`${tpl?.titlePrefix ?? ''}${coverTitlePart}${tpl?.titleSuffix ?? ''}`, brief, 48, false);
+            const rawFbLead = brief.storyPromise?.trim() ||
+                (summary && !summary.toLowerCase().startsWith(title.toLowerCase())
+                    ? summary
+                    : hook && !hook.toLowerCase().startsWith(title.toLowerCase())
+                        ? hook
+                        : cta);
+            const fbLead = rawFbLead.toLowerCase().startsWith(title.toLowerCase())
+                ? cta
+                : rawFbLead;
+            const fbSecondLine = fbLead === cta ? '' : cta;
+            const hashLine = buildHashtagLine('FACEBOOK_REELS', briefHashtags, safeTemplateHashtags, genreFallbackTags, 4);
             const description = compactShortOverlayCaption({
-                rawText: `${clampString(fbHook, 76)}\n${clampString(fbCta, 45)}\n${hashLine}`,
+                rawText: [
+                    clampString(fbLead, 96),
+                    fbSecondLine ? clampString(fbSecondLine, 85) : '',
+                    hashLine,
+                ]
+                    .filter(Boolean)
+                    .join('\n'),
                 format: 'FACEBOOK_REELS',
-                maxTotalChars: 165,
-                maxHashtags: 3,
+                maxTotalChars: 240,
+                maxHashtags: 4,
+                maxFirstLineChars: 100,
             });
             result.FACEBOOK_REELS = {
                 title,
@@ -490,14 +711,18 @@ export function generateMetadataDeterministic(params) {
             };
         }
         if (format === 'FACEBOOK_VIDEO') {
-            const title = clampString(`${tpl?.titlePrefix ?? ''}${hook.length >= 12 ? hook : topic}${tpl?.titleSuffix ?? ''}`, 78);
+            const title = applyEpTitleFormat(`${tpl?.titlePrefix ?? ''}${hook.length >= 12 ? hook : topic}${tpl?.titleSuffix ?? ''}`, brief, 75, true);
             const parts = [];
             if (tpl?.descriptionHeader)
                 parts.push(tpl.descriptionHeader);
+            const epBadgeFb = formatEpMarker(brief);
+            if (brief.series?.trim() && epBadgeFb) {
+                parts.push(`${brief.series.trim()} — ${epBadgeFb}`);
+            }
             parts.push(hook && summary !== hook
-                ? `${clampString(hook, 100)}\n${clampString(summary, 280)}`
+                ? `${clampString(hook, 110)}\n${clampString(summary, 280)}`
                 : clampString(summary, 300));
-            if (keyPoints.length > 0) {
+            if (keyPoints.length > 0 && !isStoryLike) {
                 parts.push(keyPoints
                     .slice(0, 4)
                     .map((p) => `• ${clampString(p, 80)}`)
@@ -508,7 +733,7 @@ export function generateMetadataDeterministic(params) {
                 parts.push(sourcesBlock);
             if (tpl?.descriptionFooter)
                 parts.push(tpl.descriptionFooter);
-            const hashLine = buildHashtagLine('FACEBOOK_VIDEO', briefHashtags, tpl?.defaultHashtags ?? [], [], 3);
+            const hashLine = buildHashtagLine('FACEBOOK_VIDEO', briefHashtags, safeTemplateHashtags, genreFallbackTags, 4);
             if (hashLine)
                 parts.push(hashLine);
             result.FACEBOOK_VIDEO = {
@@ -520,7 +745,7 @@ export function generateMetadataDeterministic(params) {
     }
     return result;
 }
-function sanitizeAiPlatformMetadata(raw, fallback, formats) {
+function sanitizeAiPlatformMetadata(raw, fallback, formats, brief) {
     const out = { ...fallback };
     for (const format of formats) {
         const candidate = raw[format];
@@ -537,8 +762,16 @@ function sanitizeAiPlatformMetadata(raw, fallback, formats) {
                 madeForKids: false,
                 notifySubscribers: true,
             });
-            const title = clampString(cleanNoAngleBrackets(String(obj.title || base.title)), format === 'YOUTUBE_SHORTS' ? 58 : 80);
-            const description = truncateUtf8Bytes(sanitizeCaptionForFormat(cleanNoAngleBrackets(String(obj.description || base.description)), format, format === 'YOUTUBE_SHORTS' ? 3 : 4), format === 'YOUTUBE_SHORTS' ? 750 : 4950);
+            const rawYtTitle = cleanNoAngleBrackets(String(obj.title || base.title)).replace(format === 'YOUTUBE_SHORTS' ? /\s*#shorts\b/gi : /$^/, '');
+            const title = brief?.episodeNumber
+                ? applyEpTitleFormat(rawYtTitle, brief, format === 'YOUTUBE_SHORTS' ? 56 : 75, format === 'YOUTUBE_LONG')
+                : clampString(rawYtTitle, format === 'YOUTUBE_SHORTS' ? 56 : 75);
+            // Thai characters occupy 3 UTF-8 bytes each; 1800 bytes (~550 Thai chars) prevents mid-sentence truncation on Shorts!
+            const rawDesc = sanitizeCaptionForFormat(cleanNoAngleBrackets(String(obj.description || base.description)), format, format === 'YOUTUBE_SHORTS' ? 5 : 4);
+            const finalShortsDesc = format === 'YOUTUBE_SHORTS' && !/#shorts\b/i.test(rawDesc)
+                ? `${rawDesc}\n#Shorts`
+                : rawDesc;
+            const description = truncateUtf8Bytes(finalShortsDesc, format === 'YOUTUBE_SHORTS' ? 1800 : 4950);
             const rawTags = Array.isArray(obj.tags)
                 ? obj.tags.map(String)
                 : base.tags;
@@ -553,8 +786,9 @@ function sanitizeAiPlatformMetadata(raw, fallback, formats) {
             const caption = compactShortOverlayCaption({
                 rawText: String(obj.caption || base.caption),
                 format: 'TIKTOK',
-                maxTotalChars: 180,
-                maxHashtags: 4,
+                maxTotalChars: 300,
+                maxHashtags: 5,
+                maxFirstLineChars: 80,
             });
             out.TIKTOK = { ...base, caption };
         }
@@ -563,29 +797,40 @@ function sanitizeAiPlatformMetadata(raw, fallback, formats) {
             const caption = compactShortOverlayCaption({
                 rawText: String(obj.caption || base.caption),
                 format: 'INSTAGRAM_REELS',
-                maxTotalChars: 180,
-                maxHashtags: 4,
+                maxTotalChars: 260,
+                maxHashtags: 5,
+                maxFirstLineChars: 85,
             });
             out.INSTAGRAM_REELS = { ...base, caption };
         }
         if (format === 'FACEBOOK_REELS' && fallback.FACEBOOK_REELS) {
             const base = fallback.FACEBOOK_REELS;
+            const fbTitle = brief?.episodeNumber
+                ? applyEpTitleFormat(String(obj.title || base.title), brief, 50, false)
+                : clampString(String(obj.title || base.title), 50);
+            let fbDesc = compactShortOverlayCaption({
+                rawText: String(obj.description || base.description),
+                format: 'FACEBOOK_REELS',
+                maxTotalChars: 240,
+                maxHashtags: 4,
+                maxFirstLineChars: 105,
+            });
+            if (fbTitle.length >= 8 && fbDesc.toLowerCase().startsWith(fbTitle.toLowerCase())) {
+                fbDesc = base.description;
+            }
             out.FACEBOOK_REELS = {
                 ...base,
-                title: clampString(String(obj.title || base.title), 52),
-                description: compactShortOverlayCaption({
-                    rawText: String(obj.description || base.description),
-                    format: 'FACEBOOK_REELS',
-                    maxTotalChars: 175,
-                    maxHashtags: 3,
-                }),
+                title: fbTitle,
+                description: fbDesc,
             };
         }
         if (format === 'FACEBOOK_VIDEO' && fallback.FACEBOOK_VIDEO) {
             const base = fallback.FACEBOOK_VIDEO;
             out.FACEBOOK_VIDEO = {
                 ...base,
-                title: clampString(String(obj.title || base.title), 85),
+                title: brief?.episodeNumber
+                    ? applyEpTitleFormat(String(obj.title || base.title), brief, 85, true)
+                    : clampString(String(obj.title || base.title), 85),
                 description: clampString(sanitizeCaptionForFormat(String(obj.description || base.description), 'FACEBOOK_VIDEO', 4), 60000),
             };
         }
@@ -603,13 +848,27 @@ export async function generateMetadataWithAI(params) {
     if (settings.aiProvider === 'NONE' || !settings.aiApiKey) {
         return { metadata: deterministic, engineUsed: 'DETERMINISTIC' };
     }
-    const prompt = `You are a top Thai & global social video strategist (2026 Social SEO + Algorithm Optimization).
+    const detectedGenre = inferContentGenre(params.brief);
+    const epBadge = formatEpMarker(params.brief);
+    const nextEpNumber = Number.isInteger(params.brief.episodeNumber) && (params.brief.episodeNumber ?? 0) >= 1
+        ? params.brief.episodeNumber + 1
+        : null;
+    const epDirective = epBadge
+        ? params.brief.isFinale
+            ? `- EPISODIC SERIES RULE (${epBadge} — FINALE / ตอนจบ): Front-load the curiosity hook FIRST and include "${epBadge}" cleanly in every title / TikTok & IG Line 1 (never bury the hook behind a long series prefix). Because this is the FINALE, NEVER tell viewers to wait for a next EP — instead invite new viewers to binge from EP.1 on the channel and comment on the ending!`
+            : `- EPISODIC SERIES RULE (${epBadge}): Front-load the curiosity hook FIRST and include "${epBadge}" cleanly (e.g. "Hook | ${epBadge}" on Shorts/Reels, or "${epBadge} Hook" on TikTok/IG Line 1 — never bury the hook behind a long series prefix and never duplicate "${epBadge}"). Point the binge CTA to **EP.${nextEpNumber}** specifically (NEVER hardcode the wrong EP number!).`
+        : '';
+    const noSpoilerDirective = detectedGenre === 'HORROR_MYSTERY' || detectedGenre === 'STORY_SERIES'
+        ? '- CRITICAL NO-SPOILER RULE (Story/Horror/Series): NEVER reveal the final plot twist, ending answer, or cliffhanger punchline inside ANY title, caption, or description! Build tension around the setup/rule/mystery so viewers MUST watch to the final second and comment theories for the next episode.'
+        : '- Curiosity Gap & Value Rule: Open a crisp curiosity gap or tangible takeaway without repeating the exact first spoken sentence verbatim.';
+    const prompt = `You are a top Thai & global social video strategist (2026 Social SEO + Multi-Platform Algorithm Optimization).
 Write distinct, high-CTR, algorithm-native metadata tailored separately for each requested platform key: ${params.formats.join(', ')}.
-Never copy-paste the exact same caption across platforms. Respect each platform's ranking signals:
+Never copy-paste the exact same title or caption across platforms. Each platform has different truncation points and ranking signals:
 
 Input Master Brief:
+- Detected Genre: ${detectedGenre}${params.brief.series ? `\n- Series Name: ${params.brief.series}` : ''}${epBadge ? `\n- Episode Number: ${epBadge}` : ''}
 - Topic: ${params.brief.topic}
-- Hook: ${params.brief.hook}
+- Hook: ${params.brief.hook}${params.brief.storyPromise ? `\n- Story Promise (Mystery Question): ${params.brief.storyPromise}` : ''}
 - Summary: ${params.brief.summary}
 - Key points: ${params.brief.keyPoints.join(' | ')}
 - CTA: ${params.brief.cta}
@@ -619,22 +878,23 @@ Input Master Brief:
 - Video Duration: ${params.probe?.durationSec ?? 0}s${params.brief.timestampsText
         ? `\n- Chapters/Timestamps:\n${params.brief.timestampsText}`
         : ''}${params.brief.coverHeadline
-        ? `\n- Cover Artwork Text: ${[params.brief.coverKicker, params.brief.coverHeadline, params.brief.coverSubline].filter(Boolean).join(' | ')}`
+        ? `\n- Cover Artwork Text (Complement this—do NOT duplicate verbatim): ${[params.brief.coverKicker, params.brief.coverHeadline, params.brief.coverSubline].filter(Boolean).join(' | ')}`
         : ''}${params.brief.transcriptText
-        ? `\n- Full Video Script / Transcript:\n${params.brief.transcriptText.slice(0, 2500)}`
+        ? `\n- Full Video Script / Transcript (context only; remember No-Spoiler rule):\n${params.brief.transcriptText.slice(0, 2500)}`
         : ''}${params.brief.sources?.length
         ? `\n- Sources (cite cleanly on YouTube/Facebook long descriptions if relevant):\n${params.brief.sources.map((s) => `${s.title} (${s.url})`).join('\n')}`
         : ''}
 
-Strict 2026 Platform Strategy & Overlay-Safe Constraints (CRITICAL: Mobile vertical feeds render Title/Caption DIRECTLY ON TOP OF the lower 20-35% of the video! Keep short-form text ultra-concise so it NEVER covers faces/visuals/subtitles and stays above "...more"):
-- Anti-Slop Originality Rule: NEVER reuse generic boilerplate CTA lines (like "กดติดตามไว้ไม่พลาดคลิปใหม่!") across videos. Craft a distinct, topic-specific curiosity or opinion question tailored directly to this episode so every post looks human-authored rather than template-generated.
-- Universal Hashtag Rule: Use ONLY 2 to 4 specific niche/topic hashtags (put keywords naturally in text, avoid hashtag stuffing). NEVER use generic spam tags (#fyp, #foryou, #viral, #trending, #reels, #คลิปสั้น, #TikTokThailand). NEVER leak platform names/tags across platforms (e.g., never put #Shorts on TikTok/IG/FB).
-- YOUTUBE_SHORTS: { "title": "ULTRA-CONCISE <=50 chars (fits 1-2 lines at bottom-left without covering video or truncating), high-curiosity keyword hook, NO < or >", "description": "2 concise lines only (<=220 chars total): 1 crisp searchable Thai takeaway sentence + short Subscribe nudge + #Shorts + 2 niche tags (cite brief sources only if present)", "tags": ["8-12 long-tail Thai/English search queries people actually type, <=500 chars total"] }
-- YOUTUBE_LONG: { "title": "<=70 chars high-CTR + search SEO phrase, NO < or >", "description": "crisp hook + concise summary + short bullet takeaways + Chapters (if timestamps provided) + Sources (if provided) + Subscribe CTA + 3 niche hashtags", "tags": ["10-15 real search phrases, <=500 chars total"] }
-- TIKTOK: { "caption": "MAX 160 chars TOTAL (strictly 2 short lines, NO multi-paragraph essays or bullet lists so caption never covers the video!). Line 1 (<=70 chars): direct TikTok Search SEO hook visible before '...more'. Line 2: ultra-short question/Save CTA + 3 niche hashtags (NO #fyp)" }
-- INSTAGRAM_REELS: { "caption": "MAX 160 chars TOTAL (2 short lines only, keeps bottom Reel player clean!). Line 1 (<=65 chars): hook with core keyword before '...more'. Line 2: short Save/DM-share CTA + 3 niche hashtags (NO '.\n.\n' dot padding)" }
-- FACEBOOK_REELS: { "title": "ULTRA-CRISP <=45 chars (1 line)", "description": "MAX 150 chars TOTAL (1-2 short lines, do NOT repeat title verbatim!). Line 1: punchy relatable insight + Comment/Share prompt. Line 2: 3 niche hashtags" }
-- FACEBOOK_VIDEO: { "title": "<=75 chars compelling headline", "description": "Engaging opening hook + concise takeaways + Sources (if any) + Comment/Share CTA + 3 niche hashtags" }
+Strict 2026 Platform SEO, Above-the-Fold & Algorithm Rules:
+${noSpoilerDirective}${epDirective ? `\n${epDirective}` : ''}
+- Anti-Slop Originality Rule: NEVER reuse generic boilerplate CTAs (like "กดติดตามไว้ไม่พลาดคลิปใหม่!"). Craft a distinct, episode-specific question or action aligned to each platform's #1 engagement driver.
+- Universal Hashtag Rule: Use 3 to 5 hyper-relevant niche/series/topic hashtags (2 to 4 on Facebook) placed STRICTLY on the final line (NEVER in Line 1 above "...more"). NEVER use generic spam tags (#fyp, #foryou, #viral, #trending, #reels, #คลิปสั้น, #TikTokThailand). NEVER leak platform tags across platforms (e.g., never put #Shorts on TikTok/IG/FB). NEVER force #สาระน่ารู้ onto horror/story/fiction episodes!
+- YOUTUBE_SHORTS: { "title": "CLEAN <=52 chars WITHOUT #Shorts in title; front-load primary searchable keyword in first 35-40 chars + curiosity hook; complement cover text; NO < or >", "description": "2-3 concise lines (150-380 chars total): Line 1 primary keyword + crisp non-spoiler context; Line 2 episode-specific comment/Subscribe prompt; Line 3 #Shorts + 2-4 niche hashtags", "tags": ["8-12 real long-tail Thai/English search queries people type, <=500 chars total"] }
+- YOUTUBE_LONG: { "title": "<=68 chars front-loaded search SEO phrase + curiosity gap, NO < or >", "description": "Line 1-2 (<=140 chars) primary keyword + compelling hook before '...more' + concise summary + Takeaways/Chapters (if applicable) + Sources (if provided) + Subscribe/discussion CTA + 3 niche hashtags", "tags": ["10-15 real search phrases, <=500 chars total"] }
+- TIKTOK: { "caption": "3 clean lines (120-280 chars total): Line 1 (STRICT <=75 chars, NO hashtags): exact-match TikTok Search keyword + hook visible BEFORE '...เพิ่มเติม'; Line 2 (<=105 chars): natural conversational long-tail search context + provocative comment question; Line 3: 3-5 niche search hashtags (NO #fyp, NO #Shorts)" }
+- INSTAGRAM_REELS: { "caption": "3 clean lines (110-250 chars total): Line 1 (STRICT <=80 chars, NO hashtags): scroll-stopping hook + core keyword before '...เพิ่มเติม'; Line 2 (<=95 chars): DM-Share or Save CTA (IG's top 2026 signal: e.g. send to a friend / save for EP.2); Line 3: STRICTLY 3-5 specific niche hashtags (Meta 2026 5-tag cap; NO '.\n.\n' dot spacers)" }
+- FACEBOOK_REELS: { "title": "ULTRA-CRISP <=46 chars (1 punchy curiosity headline)", "description": "3 clean lines (100-230 chars total, MUST NOT repeat title verbatim!): Line 1 (<=95 chars): relatable angle or intriguing question that sparks comments & shares; Line 2 (<=75 chars): discussion/tag-a-friend CTA; Line 3: 2-4 targeted community/niche hashtags" }
+- FACEBOOK_VIDEO: { "title": "<=72 chars compelling headline", "description": "First 2 lines (<=125 chars) intriguing hook before 'See more' + concise context + Sources (if any) + Comment/Share CTA + 2-4 niche hashtags" }
 
 Return ONLY a valid raw JSON object containing the exact requested keys from [${params.formats.join(', ')}].`;
     try {
@@ -752,7 +1012,7 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
             .replace(/```$/i, '')
             .trim();
         const parsed = JSON.parse(cleanedJson);
-        const sanitized = sanitizeAiPlatformMetadata(parsed, deterministic, params.formats);
+        const sanitized = sanitizeAiPlatformMetadata(parsed, deterministic, params.formats, params.brief);
         return {
             metadata: sanitized,
             engineUsed: settings.aiProvider === 'GEMINI' ? 'AI_GEMINI' : 'AI_OPENAI',

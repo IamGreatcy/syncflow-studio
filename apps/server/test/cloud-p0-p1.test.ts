@@ -16,7 +16,11 @@ import { fetchWithRetry } from '../src/services/net-resilience.js';
 import { InstagramAdapter } from '../src/adapters/instagram.js';
 import { YouTubeAdapter } from '../src/adapters/youtube.js';
 import type { AdapterContext } from '../src/adapters/types.js';
-import type { MasterBrief } from '@clipflow/shared';
+import {
+  addDaysToDateStr,
+  getLocalDateTimeParts,
+  type MasterBrief,
+} from '@clipflow/shared';
 
 function makeEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncflow-p0p1-'));
@@ -71,10 +75,15 @@ describe('SyncFlow Cloud P0/P1 Optimizations', () => {
         tone: 'FRIENDLY',
       };
 
+      const futureDate = addDaysToDateStr(
+        getLocalDateTimeParts(new Date(), 'Asia/Bangkok').dateStr,
+        2
+      );
+
       const draft = env.db.createContentWithJobs({
         channelId: ch.id,
         mediaAssetId: asset.id,
-        targetDate: '2026-12-01',
+        targetDate: futureDate,
         masterBrief: brief,
         platformMetadata: {},
         jobs: [],
@@ -88,7 +97,7 @@ describe('SyncFlow Cloud P0/P1 Optimizations', () => {
           draftContentId: draft.id,
           channelId: ch.id,
           mediaAssetId: asset.id,
-          targetDate: '2026-12-01',
+          targetDate: futureDate,
           masterBrief: brief,
           platformMetadata: {
             YOUTUBE_SHORTS: {
@@ -105,7 +114,7 @@ describe('SyncFlow Cloud P0/P1 Optimizations', () => {
             {
               socialAccountId: yt.id,
               format: 'YOUTUBE_SHORTS',
-              targetDate: '2026-12-01',
+              targetDate: futureDate,
               localTime: '17:30',
             },
           ],

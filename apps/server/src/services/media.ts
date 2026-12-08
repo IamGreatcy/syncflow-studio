@@ -206,6 +206,12 @@ export async function extractThumbnails(
         'ffmpeg',
         [
           '-y',
+          '-nostdin',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-threads',
+          '1',
           '-ss',
           seekSec.toFixed(2),
           '-i',
@@ -216,7 +222,7 @@ export async function extractThumbnails(
           '3',
           outFile,
         ],
-        { timeout: 20_000 }
+        { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
       );
       if (fs.existsSync(outFile)) {
         created.push(`thumb_${i}.jpg`);
@@ -228,15 +234,56 @@ export async function extractThumbnails(
   return created;
 }
 
-export async function optimizeVideoForPlatforms(
+export function resolveFfmpegThreadBudget(): number {
+  const raw = Number.parseInt(process.env.FFMPEG_THREADS || '', 10);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.min(8, Math.max(1, raw));
+  }
+  return 2;
+}
+
+export function formatFfmpegError(err: unknown, label: string): Error {
+  const e = (err && typeof err === 'object' ? err : {}) as {
+    killed?: boolean;
+    signal?: string | null;
+    code?: number | string;
+    stderr?: string | Buffer;
+    message?: string;
+  };
+  const stderrText =
+    typeof e.stderr === 'string'
+      ? e.stderr
+      : Buffer.isBuffer(e.stderr)
+        ? e.stderr.toString('utf8')
+        : '';
+  const meaningfulLines = stderrText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !/^(?:ffmpeg version |built with |configuration:|lib(?:av|sw|postproc)\w+\s)/i.test(
+          line
+        )
+    );
+  const tail = meaningfulLines.slice(-6).join(' | ').slice(-600);
+  if (e.killed || e.signal === 'SIGKILL') {
+    const reason = `${label} ถูกหยุดกลางคัน (${e.signal || 'SIGKILL'} / หน่วยความจำไม่พอหรือเกินเวลาที่กำหนด)`;
+    return new Error(tail ? `${reason}: ${tail}` : reason);
+  }
+  const base = tail || (typeof e.message === 'string' ? e.message : String(err));
+  return new Error(`${label} failed: ${base}`);
+}
+
+export function buildOptimizeFfmpegArgs(
   inputPath: string,
   outputPath: string,
-  probe: MediaProbeInfo
-): Promise<{
+  probe: MediaProbeInfo,
+  threads = resolveFfmpegThreadBudget()
+): {
   action: 'REMUX_FASTSTART' | 'TRANSCODE_H264_AAC';
-  outputPath: string;
-  probe: MediaProbeInfo;
-}> {
+  args: string[];
+} {
   const codecOk = probe.videoCodec.toLowerCase() === 'h264';
   const audioOk =
     !probe.audioCodec || probe.audioCodec.toLowerCase() === 'aac';
@@ -244,12 +291,18 @@ export async function optimizeVideoForPlatforms(
   const fpsOk = probe.fps <= 60;
   const bitrateOk = probe.bitrateKbps <= 24_000;
   const sizeOk = probe.fileSizeBytes <= 290 * 1024 * 1024;
+  const hasAudio = Boolean(probe.audioCodec);
 
   if (codecOk && audioOk && widthOk && fpsOk && bitrateOk && sizeOk) {
-    await execFileAsync(
-      'ffmpeg',
-      [
+    return {
+      action: 'REMUX_FASTSTART',
+      args: [
         '-y',
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostats',
         '-i',
         inputPath,
         '-c',
@@ -258,36 +311,40 @@ export async function optimizeVideoForPlatforms(
         '-1',
         '-metadata:s:v:0',
         'handler_name=VideoHandler',
-        '-metadata:s:a:0',
-        'handler_name=SoundHandler',
+        ...(hasAudio ? ['-metadata:s:a:0', 'handler_name=SoundHandler'] : []),
         '-movflags',
         '+faststart',
         outputPath,
       ],
-      { timeout: 120_000 }
-    );
-    const newProbe = await probeVideo(outputPath);
-    return {
-      action: 'REMUX_FASTSTART',
-      outputPath,
-      probe: newProbe,
     };
   }
 
-  await execFileAsync(
-    'ffmpeg',
-    [
+  return {
+    action: 'TRANSCODE_H264_AAC',
+    args: [
       '-y',
+      '-nostdin',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostats',
+      '-threads',
+      String(threads),
       '-i',
       inputPath,
       '-map_metadata',
       '-1',
       '-metadata:s:v:0',
       'handler_name=VideoHandler',
-      '-metadata:s:a:0',
-      'handler_name=SoundHandler',
+      ...(hasAudio ? ['-metadata:s:a:0', 'handler_name=SoundHandler'] : []),
+      '-filter_threads',
+      '1',
       '-c:v',
       'libx264',
+      '-threads',
+      String(threads),
+      '-x264-params',
+      `threads=${threads}:lookahead-threads=1:rc-lookahead=10:ref=1:bframes=2`,
       '-pix_fmt',
       'yuv420p',
       '-preset',
@@ -298,25 +355,44 @@ export async function optimizeVideoForPlatforms(
       "scale='min(1920,iw)':-2",
       '-r',
       '30',
-      '-c:a',
-      'aac',
-      '-ar',
-      '48000',
-      '-b:a',
-      '128k',
+      ...(hasAudio ? ['-c:a', 'aac', '-ar', '48000', '-b:a', '128k'] : []),
+      '-max_muxing_queue_size',
+      '1024',
       '-movflags',
       '+faststart',
       outputPath,
     ],
-    { timeout: 600_000 }
-  );
-
-  const newProbe = await probeVideo(outputPath);
-  return {
-    action: 'TRANSCODE_H264_AAC',
-    outputPath,
-    probe: newProbe,
   };
+}
+
+export async function optimizeVideoForPlatforms(
+  inputPath: string,
+  outputPath: string,
+  probe: MediaProbeInfo
+): Promise<{
+  action: 'REMUX_FASTSTART' | 'TRANSCODE_H264_AAC';
+  outputPath: string;
+  probe: MediaProbeInfo;
+}> {
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  const tmpPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.mp4`;
+  const { action, args } = buildOptimizeFfmpegArgs(inputPath, tmpPath, probe);
+  try {
+    await execFileAsync('ffmpeg', args, {
+      timeout: 600_000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    fs.renameSync(tmpPath, outputPath);
+    const newProbe = await probeVideo(outputPath);
+    return {
+      action,
+      outputPath,
+      probe: newProbe,
+    };
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw formatFfmpegError(err, 'Video optimization');
+  }
 }
 
 export async function normalizeCoverImage(
@@ -328,6 +404,12 @@ export async function normalizeCoverImage(
     'ffmpeg',
     [
       '-y',
+      '-nostdin',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-threads',
+      '1',
       '-i',
       inputPath,
       '-frames:v',
@@ -338,7 +420,7 @@ export async function normalizeCoverImage(
       '3',
       outputJpegPath,
     ],
-    { timeout: 20_000 }
+    { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
   );
 
   let stat = await fs.promises.stat(outputJpegPath);
@@ -347,6 +429,12 @@ export async function normalizeCoverImage(
       'ffmpeg',
       [
         '-y',
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-threads',
+        '1',
         '-i',
         inputPath,
         '-frames:v',
@@ -357,7 +445,7 @@ export async function normalizeCoverImage(
         '7',
         outputJpegPath,
       ],
-      { timeout: 20_000 }
+      { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
     );
     stat = await fs.promises.stat(outputJpegPath);
   }
@@ -405,8 +493,16 @@ export async function prependCoverFrameToVideo(params: {
       `[1:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[mainv];` +
       `[covv][mainv]concat=n=2:v=1:a=0[v]`;
 
+  const threads = resolveFfmpegThreadBudget();
   const args: string[] = [
     '-y',
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-nostats',
+    '-threads',
+    String(threads),
     '-loop',
     '1',
     '-t',
@@ -425,6 +521,8 @@ export async function prependCoverFrameToVideo(params: {
           `anullsrc=r=${sampleRate}:cl=stereo`,
         ]
       : []),
+    '-filter_complex_threads',
+    '1',
     '-filter_complex',
     filterComplex,
     '-map',
@@ -432,6 +530,10 @@ export async function prependCoverFrameToVideo(params: {
     ...(hasAudio ? ['-map', '[a]'] : []),
     '-c:v',
     'libx264',
+    '-threads',
+    String(threads),
+    '-x264-params',
+    `threads=${threads}:lookahead-threads=1:rc-lookahead=10:ref=1:bframes=2`,
     '-preset',
     'veryfast',
     '-crf',
@@ -441,6 +543,8 @@ export async function prependCoverFrameToVideo(params: {
     '-g',
     String(Math.max(12, Math.round(fps * 2))),
     ...(hasAudio ? ['-c:a', 'aac', '-ar', String(sampleRate), '-b:a', '128k'] : []),
+    '-max_muxing_queue_size',
+    '1024',
     '-map_metadata',
     '-1',
     '-metadata:s:v:0',
@@ -452,12 +556,15 @@ export async function prependCoverFrameToVideo(params: {
   ];
 
   try {
-    await execFileAsync('ffmpeg', args, { timeout: 600_000 });
+    await execFileAsync('ffmpeg', args, {
+      timeout: 600_000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
     fs.renameSync(tmpPath, outputPath);
     const stat = await fs.promises.stat(outputPath);
     return { outputPath, sizeBytes: stat.size };
   } catch (err) {
     fs.rmSync(tmpPath, { force: true });
-    throw err;
+    throw formatFfmpegError(err, 'Cover attachment');
   }
 }

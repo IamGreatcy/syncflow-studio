@@ -6,6 +6,7 @@ import {
   ImagePlus,
   RefreshCw,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
@@ -40,6 +41,8 @@ export function SyncCutLibraryView({
     getNextDayDateStr(channel.timezone)
   );
   const [importingId, setImportingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // All-in-one browser upload (video + cover + topic -> AI metadata -> Planner Step 3)
@@ -102,6 +105,25 @@ export function SyncCutLibraryView({
       onNotify?.('error', err instanceof Error ? err.message : String(err));
     } finally {
       setImportingId(null);
+    }
+  }
+
+  async function handleDelete(ep: SyncCutEpisodeSummary) {
+    setDeletingId(ep.episodeId);
+    try {
+      const res = await api.deleteSyncCutEpisode(ep.episodeId, ep.exportId);
+      setConfirmDeleteId(null);
+      await onRefresh();
+      onNotify?.(
+        'success',
+        res.mode === 'archived'
+          ? 'ซ่อนคลิปออกจากคลังแล้ว (เก็บประวัติโพสต์เดิมไว้)'
+          : 'ลบคลิปและไฟล์ออกจากคลังเรียบร้อย'
+      );
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -350,17 +372,55 @@ export function SyncCutLibraryView({
                       {ep.version && <span>Export v{ep.version}</span>}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleImport(ep)}
-                      className="apple-btn-primary w-full"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {isBusy
-                        ? 'กำลังนำเข้า & สร้างคำอธิบาย...'
-                        : 'นำเข้า & สร้างคำอธิบายทุกแพลตฟอร์ม'}
-                    </button>
+                    {confirmDeleteId === ep.episodeId ? (
+                      <div className="flex items-center justify-between gap-2 rounded-[10px] border border-red-500/30 bg-red-500/5 px-2.5 py-1.5">
+                        <span className="text-[11.5px] font-medium text-red-600">
+                          ลบคลิปนี้?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingId === ep.episodeId}
+                            onClick={() => void handleDelete(ep)}
+                            className="inline-flex items-center gap-1 rounded-[7px] bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                          >
+                            {deletingId === ep.episodeId ? 'กำลังลบ...' : 'ยืนยันลบ'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === ep.episodeId}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="inline-flex items-center rounded-[7px] border border-[var(--separator)] bg-apple-window px-2 py-1 text-[11px] font-medium text-apple-secondary transition hover:text-apple-label disabled:opacity-50"
+                          >
+                            ยกเลิก
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy || deletingId === ep.episodeId}
+                          onClick={() => void handleImport(ep)}
+                          className="apple-btn-primary flex-1"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {isBusy
+                            ? 'กำลังนำเข้า & สร้างคำอธิบาย...'
+                            : 'นำเข้า & สร้างคำอธิบายทุกแพลตฟอร์ม'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy || deletingId === ep.episodeId}
+                          onClick={() => setConfirmDeleteId(ep.episodeId)}
+                          title="ลบคลิปออกจากคลัง"
+                          aria-label={`ลบคลิป ${ep.cleanTitle}`}
+                          className="apple-btn-destructive px-2.5"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

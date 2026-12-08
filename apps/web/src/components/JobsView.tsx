@@ -939,6 +939,7 @@ export function JobsView({
                             )}
                             {job.status !== 'PUBLISHED' && job.status !== 'CANCELLED' &&
                               (job.status === 'NATIVE_SCHEDULED' ||
+                               (job.status === 'UNKNOWN' && Boolean(job.facebookReel?.videoId)) ||
                                (!job.facebookReel?.startRequestedAt && !job.facebookReel?.legacy &&
                                 !job.facebookReel?.videoId && job.status !== 'UNKNOWN')) && (
                                 <button
