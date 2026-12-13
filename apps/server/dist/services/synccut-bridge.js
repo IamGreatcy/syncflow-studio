@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONTENT_FORMATS, detectRecommendedFormats, requiresRealisticAiDisclosure, validateFormatMetadata, validateVideoCompatibility, } from '@clipflow/shared';
-import { extractThumbnails, probeVideo } from './media.js';
+import { autoFaststartRemuxIfNeeded, extractThumbnails, probeVideo } from './media.js';
 import { generateMetadataWithAI } from './metadata-engine.js';
 export function stripCoverMarkdown(text) {
     return (text || '').replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
@@ -290,7 +290,19 @@ export async function importSyncCutEpisode(params) {
         mimeType: 'video/mp4',
         settings,
     });
-    const probe = await probeVideo(saved.localPath);
+    const initialProbe = await probeVideo(saved.localPath);
+    const { remuxed, probe } = await autoFaststartRemuxIfNeeded(saved.localPath, initialProbe);
+    if (remuxed) {
+        const resync = await storage.syncLocalFileToStorage({
+            localPath: saved.localPath,
+            storageKey: saved.storageKey,
+            mimeType: 'video/mp4',
+            settings,
+        });
+        saved.storageProvider = resync.storageProvider;
+        saved.publicUrl = resync.publicUrl;
+        saved.sizeBytes = resync.sizeBytes;
+    }
     const detection = detectRecommendedFormats(probe);
     const thumbDir = storage.resolveThumbnailDir(assetId);
     const thumbFiles = await extractThumbnails(saved.localPath, thumbDir, probe.durationSec);

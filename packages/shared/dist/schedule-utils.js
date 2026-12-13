@@ -363,23 +363,25 @@ export function buildThailandScheduleRulesForAccounts(accounts) {
  * tuned for international / English documentary & short-form monetization.
  */
 export const US_EASTERN_OPTIMAL_SCHEDULE = {
+    // Keep every slot in [13:00 .. 22:00] America/New_York so DST shifts (+11h EDT / +12h EST)
+    // always rotate 1-to-1 across all 7 days in UTC+7 / Asia/Bangkok with zero duplicate days.
     YOUTUBE: {
-        0: { primary: '12:00', long: '10:00' },
+        0: { primary: '17:30', long: '13:30' },
         1: { primary: '18:00', long: '15:00' },
-        2: { primary: '18:00', long: '11:00' },
+        2: { primary: '18:00', long: '14:30' },
         3: { primary: '18:00', long: '15:00' },
-        4: { primary: '18:00', long: '11:00' },
-        5: { primary: '17:00', long: '15:00' },
-        6: { primary: '11:00', long: '10:00' },
+        4: { primary: '18:00', long: '14:30' },
+        5: { primary: '17:30', long: '15:00' },
+        6: { primary: '16:30', long: '13:30' },
     },
     FACEBOOK: {
-        0: { primary: '19:00', long: '13:00' },
-        1: { primary: '12:00', long: '13:00' },
-        2: { primary: '12:00', long: '19:00' },
-        3: { primary: '12:00', long: '13:00' },
-        4: { primary: '12:00', long: '19:00' },
-        5: { primary: '12:00', long: '13:00' },
-        6: { primary: '11:00', long: '12:00' },
+        0: { primary: '19:00', long: '14:00' },
+        1: { primary: '18:00', long: '13:30' },
+        2: { primary: '18:30', long: '14:00' },
+        3: { primary: '18:00', long: '13:30' },
+        4: { primary: '18:30', long: '14:00' },
+        5: { primary: '17:30', long: '13:30' },
+        6: { primary: '17:00', long: '13:30' },
     },
     TIKTOK: {
         0: { primary: '19:00' },
@@ -391,13 +393,13 @@ export const US_EASTERN_OPTIMAL_SCHEDULE = {
         6: { primary: '19:00' },
     },
     INSTAGRAM: {
-        0: { primary: '11:00' },
+        0: { primary: '17:00' },
         1: { primary: '18:00' },
-        2: { primary: '11:00' },
+        2: { primary: '17:30' },
         3: { primary: '18:00' },
-        4: { primary: '11:00' },
+        4: { primary: '17:30' },
         5: { primary: '18:00' },
-        6: { primary: '12:00' },
+        6: { primary: '17:00' },
     },
 };
 function convertEasternSlotToTimezone(dayOfWeek, easternTime, targetTimezone, referenceNow = new Date()) {
@@ -420,6 +422,14 @@ function convertEasternSlotToTimezone(dayOfWeek, easternTime, targetTimezone, re
  */
 export function buildUsEasternScheduleRulesForAccounts(accounts, targetTimezone = 'Asia/Bangkok', referenceNow = new Date()) {
     const rules = [];
+    const seenKeys = new Set();
+    const pushUnique = (rule) => {
+        const k = `${rule.socialAccountId}:${rule.dayOfWeek}:${rule.clipType}`;
+        if (seenKeys.has(k))
+            return;
+        seenKeys.add(k);
+        rules.push(rule);
+    };
     for (const acc of accounts) {
         const byDay = US_EASTERN_OPTIMAL_SCHEDULE[acc.platform];
         for (let day = 0; day <= 6; day++) {
@@ -427,7 +437,7 @@ export function buildUsEasternScheduleRulesForAccounts(accounts, targetTimezone 
             if (!spec)
                 continue;
             const mappedPrimary = convertEasternSlotToTimezone(day, spec.primary, targetTimezone, referenceNow);
-            rules.push({
+            pushUnique({
                 socialAccountId: acc.id,
                 dayOfWeek: mappedPrimary.dayOfWeek,
                 clipType: 'ANY',
@@ -437,7 +447,7 @@ export function buildUsEasternScheduleRulesForAccounts(accounts, targetTimezone 
             });
             if (spec.long) {
                 const mappedLong = convertEasternSlotToTimezone(day, spec.long, targetTimezone, referenceNow);
-                rules.push({
+                pushUnique({
                     socialAccountId: acc.id,
                     dayOfWeek: mappedLong.dayOfWeek,
                     clipType: 'LONG',

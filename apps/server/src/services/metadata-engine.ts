@@ -827,6 +827,18 @@ export function generateMetadataDeterministic(params: {
 
       const ytDefaultLanguage: 'th' | 'en' =
         brief.language === 'th' ? 'th' : 'en';
+      const ytDetLocalizations =
+        brief.language === 'bilingual' && hasThaiScript(`${brief.topic} ${brief.hook} ${brief.summary}`)
+          ? {
+              th: {
+                title: clampString(cleanNoAngleBrackets(brief.hook || brief.topic), 56),
+                description: truncateUtf8Bytes(
+                  cleanNoAngleBrackets([brief.hook, brief.summary].filter(Boolean).join('\n\n')),
+                  1800
+                ),
+              },
+            }
+          : undefined;
 
       result.YOUTUBE_SHORTS = {
         title,
@@ -839,6 +851,7 @@ export function generateMetadataDeterministic(params: {
         containsSyntheticMedia: isSynthetic,
         thumbnailIndex: 0,
         defaultLanguage: ytDefaultLanguage,
+        ...(ytDetLocalizations ? { localizations: ytDetLocalizations } : {}),
       };
     }
 
@@ -908,6 +921,18 @@ export function generateMetadataDeterministic(params: {
 
       const ytDefaultLanguageLong: 'th' | 'en' =
         brief.language === 'th' ? 'th' : 'en';
+      const ytDetLongLocalizations =
+        brief.language === 'bilingual' && hasThaiScript(`${brief.topic} ${brief.hook} ${brief.summary}`)
+          ? {
+              th: {
+                title: clampString(cleanNoAngleBrackets(brief.hook || brief.topic), 75),
+                description: truncateUtf8Bytes(
+                  cleanNoAngleBrackets([brief.hook, brief.summary].filter(Boolean).join('\n\n')),
+                  4950
+                ),
+              },
+            }
+          : undefined;
 
       result.YOUTUBE_LONG = {
         title,
@@ -920,6 +945,7 @@ export function generateMetadataDeterministic(params: {
         containsSyntheticMedia: isSynthetic,
         thumbnailIndex: 0,
         defaultLanguage: ytDefaultLanguageLong,
+        ...(ytDetLongLocalizations ? { localizations: ytDetLongLocalizations } : {}),
       };
     }
 
@@ -1143,23 +1169,46 @@ function sanitizeAiPlatformMetadata(
           ? obj.categoryId.trim()
           : base.categoryId;
       const defaultLanguage = base.defaultLanguage ?? (brief?.language === 'th' ? 'th' : 'en');
+      const rawLocObj =
+        obj.localizations && typeof obj.localizations === 'object'
+          ? (obj.localizations as Record<string, unknown>)
+          : null;
+      const aiThEntry =
+        rawLocObj?.th && typeof rawLocObj.th === 'object'
+          ? (rawLocObj.th as Record<string, unknown>)
+          : null;
+      const aiThTitle = aiThEntry
+        ? clampString(
+            cleanNoAngleBrackets(String(aiThEntry.title || '')),
+            format === 'YOUTUBE_SHORTS' ? 56 : 75
+          )
+        : '';
+      const aiThDesc = aiThEntry
+        ? truncateUtf8Bytes(
+            cleanNoAngleBrackets(String(aiThEntry.description || '')),
+            format === 'YOUTUBE_SHORTS' ? 1800 : 4950
+          )
+        : '';
       const localizations =
-        brief?.language === 'bilingual' && hasThaiScript(`${brief.topic} ${brief.hook} ${brief.summary}`)
-          ? {
-              th: {
-                title: clampString(
-                  cleanNoAngleBrackets(brief.hook || brief.topic),
-                  format === 'YOUTUBE_SHORTS' ? 56 : 75
-                ),
-                description: truncateUtf8Bytes(
-                  cleanNoAngleBrackets(
-                    [brief.hook, brief.summary].filter(Boolean).join('\n\n')
+        aiThTitle && aiThDesc
+          ? { th: { title: aiThTitle, description: aiThDesc } }
+          : brief?.language === 'bilingual' &&
+              hasThaiScript(`${brief.topic} ${brief.hook} ${brief.summary}`)
+            ? {
+                th: {
+                  title: clampString(
+                    cleanNoAngleBrackets(brief.hook || brief.topic),
+                    format === 'YOUTUBE_SHORTS' ? 56 : 75
                   ),
-                  format === 'YOUTUBE_SHORTS' ? 1800 : 4950
-                ),
-              },
-            }
-          : base.localizations;
+                  description: truncateUtf8Bytes(
+                    cleanNoAngleBrackets(
+                      [brief.hook, brief.summary].filter(Boolean).join('\n\n')
+                    ),
+                    format === 'YOUTUBE_SHORTS' ? 1800 : 4950
+                  ),
+                },
+              }
+            : base.localizations;
       out[format] = {
         ...base,
         title,
@@ -1351,7 +1400,12 @@ ${buildLanguageDirective(params.brief.language)}
 ${noSpoilerDirective}${epDirective ? `\n${epDirective}` : ''}
 - Anti-Slop Originality Rule: NEVER reuse generic boilerplate CTAs (like "กดติดตามไว้ไม่พลาดคลิปใหม่!"). Craft a distinct, episode-specific question or action aligned to each platform's #1 engagement driver.
 - Universal Hashtag Rule: Use 3 to 5 hyper-relevant niche/series/topic hashtags (2 to 4 on Facebook) placed STRICTLY on the final line (NEVER in Line 1 above "...more"). NEVER use generic spam tags (#fyp, #foryou, #viral, #trending, #reels, #คลิปสั้น, #TikTokThailand). NEVER leak platform tags across platforms (e.g., never put #Shorts on TikTok/IG/FB). NEVER force #สาระน่ารู้ onto horror/story/fiction episodes!
-${params.formats.map((fmt) => FORMAT_PROMPT_RULES[fmt]).join('\n')}
+${params.formats.map((fmt) => FORMAT_PROMPT_RULES[fmt]).join('\n')}${
+  params.brief.language === 'bilingual' &&
+  (params.formats.includes('YOUTUBE_LONG') || params.formats.includes('YOUTUBE_SHORTS'))
+    ? '\n- BILINGUAL YOUTUBE LOCALIZATION RULE: Inside YOUTUBE_LONG / YOUTUBE_SHORTS, write primary "title" and "description" in clean natural English (for international viewers), AND also include `"localizations": { "th": { "title": "<Thai title <=68 chars>", "description": "<concise Thai description matching this video>" } }` so Thai viewers see Thai automatically.'
+    : ''
+}
 
 Return ONLY a valid raw JSON object containing the exact requested keys from [${params.formats.join(', ')}].`;
 

@@ -16,7 +16,7 @@ import {
 } from '@clipflow/shared';
 import type { ClipFlowDb } from '../db/database.js';
 import type { StorageService } from './storage.js';
-import { extractThumbnails, probeVideo } from './media.js';
+import { autoFaststartRemuxIfNeeded, extractThumbnails, probeVideo } from './media.js';
 import { generateMetadataWithAI } from './metadata-engine.js';
 
 interface SyncCutShot {
@@ -464,7 +464,19 @@ export async function importSyncCutEpisode(params: {
     settings,
   });
 
-  const probe = await probeVideo(saved.localPath);
+  const initialProbe = await probeVideo(saved.localPath);
+  const { remuxed, probe } = await autoFaststartRemuxIfNeeded(saved.localPath, initialProbe);
+  if (remuxed) {
+    const resync = await storage.syncLocalFileToStorage({
+      localPath: saved.localPath,
+      storageKey: saved.storageKey,
+      mimeType: 'video/mp4',
+      settings,
+    });
+    saved.storageProvider = resync.storageProvider;
+    saved.publicUrl = resync.publicUrl;
+    saved.sizeBytes = resync.sizeBytes;
+  }
   const detection = detectRecommendedFormats(probe);
   const thumbDir = storage.resolveThumbnailDir(assetId);
   const thumbFiles = await extractThumbnails(

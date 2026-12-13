@@ -9,26 +9,34 @@ import { ClipFlowDb } from '../src/db/database.js';
 import { seedDefaultChannelData } from '../src/db/seed.js';
 import { StorageService } from '../src/services/storage.js';
 import { YouTubeAdapter } from '../src/adapters/youtube.js';
+import { generateMetadataWithAI } from '../src/services/metadata-engine.js';
 import { autoFaststartRemuxIfNeeded, probeVideo } from '../src/services/media.js';
 
 describe('Long-form international & automation upgrades', () => {
-  it('buildUsEasternScheduleRulesForAccounts maps US Eastern prime time into target timezone', () => {
+  it('buildUsEasternScheduleRulesForAccounts maps US Eastern prime time 1-to-1 across all 7 days with zero duplicates', () => {
     const accounts = [
       { id: 'yt_1', platform: 'YOUTUBE' as const },
       { id: 'fb_1', platform: 'FACEBOOK' as const },
       { id: 'tt_1', platform: 'TIKTOK' as const },
+      { id: 'ig_1', platform: 'INSTAGRAM' as const },
     ];
     const nativeUs = buildUsEasternScheduleRulesForAccounts(accounts, 'America/New_York');
     assert.ok(nativeUs.some((r) => r.socialAccountId === 'yt_1' && r.clipType === 'LONG' && r.localTime === '15:00'));
     assert.ok(nativeUs.some((r) => r.socialAccountId === 'tt_1' && (r.localTime === '19:00' || r.localTime === '21:00')));
 
-    // Converting to Asia/Bangkok (+11h/+12h depending on DST) should shift 18:00 ET into 05:00 or 06:00 next day ICT
-    const bangkokMapped = buildUsEasternScheduleRulesForAccounts(
-      [{ id: 'yt_1', platform: 'YOUTUBE' as const }],
-      'Asia/Bangkok'
-    );
-    const shortRule = bangkokMapped.find((r) => r.clipType === 'ANY' && r.dayOfWeek === 2);
-    assert.ok(shortRule && ['05:00', '06:00'].includes(shortRule.localTime), `unexpected ICT slot: ${shortRule?.localTime}`);
+    const bangkokMapped = buildUsEasternScheduleRulesForAccounts(accounts, 'Asia/Bangkok');
+    const seen = new Set<string>();
+    for (const r of bangkokMapped) {
+      const k = `${r.socialAccountId}:${r.dayOfWeek}:${r.clipType}`;
+      assert.equal(seen.has(k), false, `duplicate US->ICT schedule slot detected: ${k}`);
+      seen.add(k);
+    }
+    // Every account should cover all 7 days (0..6) for ANY, plus all 7 days LONG for YT & FB = 42 rules total
+    assert.equal(bangkokMapped.length, 42);
+    for (const accId of ['yt_1', 'fb_1', 'tt_1', 'ig_1']) {
+      const days = new Set(bangkokMapped.filter((r) => r.socialAccountId === accId && r.clipType === 'ANY').map((r) => r.dayOfWeek));
+      assert.equal(days.size, 7, `${accId} must cover all 7 days without gaps`);
+    }
   });
 
   it('autoFaststartRemuxIfNeeded moves trailing moov atom to front losslessly', async () => {
@@ -130,6 +138,76 @@ describe('Long-form international & automation upgrades', () => {
       globalThis.fetch = originalFetch;
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('generateMetadataWithAI produces native YouTube localizations.th in bilingual mode', async () => {
+    const db = new ClipFlowDb(':memory:', 'e'.repeat(64));
+    const originalFetch = globalThis.fetch;
+    try {
+      db.updateSettings({ aiProvider: 'GEMINI', aiApiKey: 'test-gemini-key' });
+      const settings = db.getSettingsFull();
+      let capturedPrompt = '';
+      globalThis.fetch = async (_url, init) => {
+        const payload = JSON.parse(String(init?.body || '{}'));
+        capturedPrompt = String(payload?.contents?.[0]?.parts?.[0]?.text || '');
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        YOUTUBE_LONG: {
+                          title: 'How Roman Marine Concrete Heals Cracks Automatically',
+                          description: 'Inside the ancient volcanic ash reaction.\n#Engineering #History #Rome',
+                          tags: ['roman concrete', 'ancient engineering'],
+                          localizations: {
+                            th: {
+                              title: 'ทำไมคอนกรีตโรมันโบราณถึงซ่อมรอยร้าวเองได้',
+                              description: 'เจาะลึกกลไกเถ้าภูเขาไฟโรมันที่มีอายุยืนกว่า 2,000 ปี',
+                            },
+                          },
+                        },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+
+      const res = await generateMetadataWithAI({
+        brief: {
+          topic: 'Roman Self-Healing Marine Concrete',
+          hook: 'Why do 2,000-year-old Roman piers outlast modern concrete?',
+          summary: 'Volcanic ash and hot-mixed quicklime recrystallize inside seawater.',
+          keyPoints: ['Quicklime clasts', 'Volcanic ash'],
+          cta: 'Subscribe for more engineering mysteries',
+          coreHashtags: ['#Engineering'],
+          language: 'bilingual',
+          tone: 'EDUCATIONAL',
+          isSyntheticMedia: true,
+        },
+        formats: ['YOUTUBE_LONG'],
+        templates: [],
+        settings,
+      });
+
+      assert.ok(capturedPrompt.includes('BILINGUAL YOUTUBE LOCALIZATION RULE'));
+      assert.equal(res.engineUsed, 'AI_GEMINI');
+      assert.equal(res.metadata.YOUTUBE_LONG?.defaultLanguage, 'en');
+      assert.equal(
+        res.metadata.YOUTUBE_LONG?.localizations?.th?.title,
+        'ทำไมคอนกรีตโรมันโบราณถึงซ่อมรอยร้าวเองได้'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      db.close();
     }
   });
 });
