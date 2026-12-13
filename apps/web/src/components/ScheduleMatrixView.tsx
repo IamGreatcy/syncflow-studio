@@ -31,20 +31,23 @@ type DraftRule = Omit<ScheduleRule, 'id' | 'channelId' | 'createdAt'> & {
 export function ScheduleMatrixView({ channel, onNotify }: Props) {
   const [rules, setRules] = useState<DraftRule[]>([]);
   const [saving, setSaving] = useState(false);
+  const [showClipTypeFilter, setShowClipTypeFilter] = useState(false);
 
   useEffect(() => {
     void api.getScheduleRules(channel.id).then((res) => {
-      setRules(
-        res.rules.map((r) => ({
-          tempId: r.id,
-          socialAccountId: r.socialAccountId,
-          dayOfWeek: r.dayOfWeek,
-          clipType: r.clipType,
-          slotOrder: r.slotOrder,
-          localTime: r.localTime,
-          isActive: r.isActive,
-        }))
-      );
+      const mapped = res.rules.map((r) => ({
+        tempId: r.id,
+        socialAccountId: r.socialAccountId,
+        dayOfWeek: r.dayOfWeek,
+        clipType: r.clipType,
+        slotOrder: r.slotOrder,
+        localTime: r.localTime,
+        isActive: r.isActive,
+      }));
+      setRules(mapped);
+      if (mapped.some((r) => r.clipType !== 'ANY')) {
+        setShowClipTypeFilter(true);
+      }
     });
   }, [channel.id]);
 
@@ -93,7 +96,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
       }
     }
     setRules([...kept, ...cloned]);
-    onNotify?.('success', 'คัดลอกเวลาวันจันทร์ไปอังคาร–ศุกร์แล้ว (กดบันทึกเพื่อยืนยัน)');
+    onNotify?.('success', 'คัดลอกเวลาวันจันทร์ไปอังคาร–ศุกร์แล้ว (กดบันทึก)');
   }
 
   function applyThailandOptimalPreset() {
@@ -104,10 +107,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
         tempId: `th-${r.socialAccountId}-${r.dayOfWeek}-${r.clipType}-${idx}`,
       }))
     );
-    onNotify?.(
-      'success',
-      'โหลดตารางเวลาแนะนำสำหรับคนไทยครบ 7 วันแล้ว (กด "บันทึกตารางเวลา" เพื่อยืนยัน)'
-    );
+    onNotify?.('success', 'โหลดเวลาแนะนำแล้ว (กดบันทึกเพื่อยืนยัน)');
   }
 
   async function handleSave() {
@@ -115,7 +115,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
     try {
       const payload = rules.map(({ tempId: _ignore, ...rest }) => rest);
       await api.saveScheduleRules(channel.id, payload);
-      onNotify?.('success', 'บันทึกตารางเวลาประจำแพลตฟอร์มเรียบร้อย');
+      onNotify?.('success', 'บันทึกตารางเวลาแล้ว');
     } catch (err) {
       onNotify?.('error', err instanceof Error ? err.message : String(err));
     } finally {
@@ -126,23 +126,26 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="apple-title text-[22px] text-apple-label">
-            ตารางเวลาลงคลิปประจำสัปดาห์
-          </h2>
-          <p className="text-[12.5px] text-apple-secondary">
-            Timezone: {channel.timezone} • กำหนดเวลาแยกอิสระสำหรับแต่ละแพลตฟอร์มในแต่ละวัน
-          </p>
-        </div>
+        <h2 className="apple-title text-[22px] text-apple-label">
+          เวลาลงคลิปประจำสัปดาห์
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="mr-1 inline-flex cursor-pointer select-none items-center gap-2 text-[12px] text-apple-secondary">
+            <AppleSwitch
+              checked={showClipTypeFilter}
+              onChange={setShowClipTypeFilter}
+              label="แยกคลิปสั้น/ยาว"
+            />
+            <span>แยกคลิปสั้น/ยาว</span>
+          </label>
           <button
             type="button"
             onClick={applyThailandOptimalPreset}
             className="apple-btn-secondary"
           >
             <Sparkles className="h-3.5 w-3.5 text-apple-blue" />
-            ใช้เวลาแนะนำของไทย (จ.–อา.)
+            เวลาแนะนำ
           </button>
           <button
             type="button"
@@ -150,7 +153,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
             className="apple-btn-secondary"
           >
             <Copy className="h-3.5 w-3.5" />
-            คัดลอกจันทร์ → อังคาร–ศุกร์
+            คัดลอก จ.→ศ.
           </button>
           <button
             type="button"
@@ -159,7 +162,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
             className="apple-btn-primary"
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? 'กำลังบันทึก...' : 'บันทึกตารางเวลา'}
+            {saving ? 'กำลังบันทึก...' : 'บันทึก'}
           </button>
         </div>
       </div>
@@ -171,8 +174,8 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
               className="border-b bg-apple-window"
               style={{ borderColor: 'var(--separator)' }}
             >
-              <th className="w-48 px-4 py-3 font-semibold text-apple-secondary">
-                Platform / บัญชี
+              <th className="w-44 px-4 py-3 font-semibold text-apple-secondary">
+                แพลตฟอร์ม
               </th>
               {DAYS.map((d) => (
                 <th
@@ -233,7 +236,7 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
                                     localTime: e.target.value,
                                   })
                                 }
-                                className="apple-input py-1 px-1.5 text-[12px] font-semibold tabular-nums"
+                                className="apple-input px-1.5 py-1 text-[12px] font-semibold tabular-nums"
                               />
                               <button
                                 type="button"
@@ -245,19 +248,26 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
                               </button>
                             </div>
                             <div className="mt-2 flex items-center justify-between gap-1.5">
-                              <select
-                                value={r.clipType}
-                                onChange={(e) =>
-                                  updateRule(r.tempId, {
-                                    clipType: e.target.value as ClipTypeFilter,
-                                  })
-                                }
-                                className="apple-input py-0.5 px-1.5 text-[10.5px]"
-                              >
-                                <option value="ANY">ทุกคลิป</option>
-                                <option value="SHORT">เฉพาะสั้น</option>
-                                <option value="LONG">เฉพาะยาว</option>
-                              </select>
+                              {showClipTypeFilter ? (
+                                <select
+                                  value={r.clipType}
+                                  onChange={(e) =>
+                                    updateRule(r.tempId, {
+                                      clipType: e.target
+                                        .value as ClipTypeFilter,
+                                    })
+                                  }
+                                  className="apple-input px-1.5 py-0.5 text-[10.5px]"
+                                >
+                                  <option value="ANY">ทุกคลิป</option>
+                                  <option value="SHORT">เฉพาะสั้น</option>
+                                  <option value="LONG">เฉพาะยาว</option>
+                                </select>
+                              ) : (
+                                <span className="text-[10.5px] text-apple-tertiary">
+                                  {r.isActive ? 'เปิด' : 'ปิด'}
+                                </span>
+                              )}
                               <AppleSwitch
                                 checked={r.isActive}
                                 onChange={(val) =>

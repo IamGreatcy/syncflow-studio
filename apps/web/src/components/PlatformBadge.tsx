@@ -79,60 +79,21 @@ export function PlatformPill({
 }
 
 export function StrategyBadge({
-  strategy,
   isPastDue = false,
 }: {
-  strategy: PublishStrategy;
+  strategy?: PublishStrategy;
   isPastDue?: boolean;
 }) {
-  if (isPastDue) {
-    return (
-      <span
-        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
-        style={{
-          backgroundColor: 'rgba(255, 59, 48, 0.14)',
-          color: 'var(--apple-red)',
-        }}
-      >
-        เลยเวลาแล้ว (จะโพสต์ทันที)
-      </span>
-    );
-  }
-  if (strategy === 'NATIVE_PREUPLOAD') {
-    return (
-      <span
-        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
-        style={{
-          backgroundColor: 'rgba(52, 199, 89, 0.14)',
-          color: 'var(--apple-green)',
-        }}
-      >
-        Pre-upload ล่วงหน้า
-      </span>
-    );
-  }
-  if (strategy === 'INBOX_DRAFT') {
-    return (
-      <span
-        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
-        style={{
-          backgroundColor: 'rgba(255, 149, 0, 0.14)',
-          color: 'var(--apple-orange)',
-        }}
-      >
-        Inbox Draft ล่วงหน้า
-      </span>
-    );
-  }
+  if (!isPastDue) return null;
   return (
     <span
       className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
       style={{
-        backgroundColor: 'rgba(88, 86, 214, 0.13)',
-        color: 'var(--apple-indigo)',
+        backgroundColor: 'rgba(255, 59, 48, 0.14)',
+        color: 'var(--apple-red)',
       }}
     >
-      JIT โพสต์ตรงเวลา
+      เลยเวลาแล้ว
     </span>
   );
 }
@@ -147,22 +108,22 @@ const STATUS_META: Record<
     bg: 'var(--bg-grouped)',
   },
   QUEUED: {
-    label: 'รอคิว',
+    label: 'รอโพสต์',
     color: 'var(--label-secondary)',
     bg: 'var(--bg-grouped)',
   },
   PREUPLOADING: {
-    label: 'กำลังอัปโหลดล่วงหน้า',
+    label: 'กำลังเตรียมโพสต์',
     color: 'var(--apple-blue)',
     bg: 'rgba(0, 122, 255, 0.12)',
   },
   NATIVE_SCHEDULED: {
-    label: 'อัปโหลดรอเวลาบนแพลตฟอร์มแล้ว',
+    label: 'ตั้งเวลาแล้ว',
     color: 'var(--apple-green)',
     bg: 'rgba(52, 199, 89, 0.14)',
   },
   PREWARMING: {
-    label: 'กำลังเตรียม Container',
+    label: 'กำลังเตรียมโพสต์',
     color: 'var(--apple-indigo)',
     bg: 'rgba(88, 86, 214, 0.13)',
   },
@@ -172,7 +133,7 @@ const STATUS_META: Record<
     bg: 'rgba(88, 86, 214, 0.14)',
   },
   PUBLISHING: {
-    label: 'กำลังเผยแพร่',
+    label: 'กำลังโพสต์',
     color: 'var(--apple-orange)',
     bg: 'rgba(255, 149, 0, 0.14)',
   },
@@ -182,22 +143,22 @@ const STATUS_META: Record<
     bg: 'rgba(0, 122, 255, 0.12)',
   },
   PROCESSING: {
-    label: 'รอประมวลผล',
+    label: 'กำลังประมวลผล',
     color: 'var(--apple-indigo)',
     bg: 'rgba(88, 86, 214, 0.13)',
   },
   PUBLISH_REQUESTED: {
-    label: 'รอ Meta ยืนยันการเผยแพร่',
+    label: 'รอยืนยันโพสต์',
     color: 'var(--apple-orange)',
     bg: 'rgba(255, 149, 0, 0.14)',
   },
   UNKNOWN: {
-    label: 'ยืนยันสถานะไม่ได้',
+    label: 'รอตรวจสอบ',
     color: 'var(--label-secondary)',
     bg: 'var(--bg-grouped)',
   },
   PUBLISHED: {
-    label: 'เผยแพร่สำเร็จ',
+    label: 'โพสต์แล้ว',
     color: 'var(--apple-green)',
     bg: 'rgba(52, 199, 89, 0.16)',
   },

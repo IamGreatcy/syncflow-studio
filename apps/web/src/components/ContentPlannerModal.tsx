@@ -16,13 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import {
-  analyzePlatformCopy,
   calculateYouTubeTagsLength,
   determinePublishStrategy,
   extractHashtags,
-  extractMentions,
   getLocalDateTimeParts,
-  PLATFORM_COPY_GUIDES,
   utf8ByteLength,
   validateFormatMetadata,
   zonedDateTimeToUtcIso,
@@ -32,7 +29,6 @@ import {
   type InstagramReelsMetadata,
   type MasterBrief,
   type MediaAsset,
-  type PlatformCopyInsight,
   type PlatformMetadataMap,
   type ResolvedSlot,
   type SyncCutEpisodeSummary,
@@ -48,7 +44,7 @@ import {
   InsetRow,
   SegmentedControl,
 } from './AppleUI';
-import { FORMAT_LABELS, PlatformPill, StrategyBadge } from './PlatformBadge';
+import { FORMAT_LABELS, PlatformPill } from './PlatformBadge';
 
 export interface PlannerPrefill {
   draftContentId?: string;
@@ -82,7 +78,18 @@ interface TargetDraft {
   allowImmediate?: boolean;
 }
 
-type SheetStep = '1' | '2' | '3';
+type SheetStep = '1' | '2';
+
+const TIKTOK_PRIVACY_LABELS: Record<string, string> = {
+  PUBLIC_TO_EVERYONE: 'สาธารณะ',
+  MUTUAL_FOLLOW_FRIENDS: 'เพื่อน',
+  FOLLOWER_OF_CREATOR: 'ผู้ติดตาม',
+  SELF_ONLY: 'ส่วนตัว',
+};
+
+function normalizeInitialStep(raw?: '1' | '2' | '3'): SheetStep {
+  return raw === '2' || raw === '3' ? '2' : '1';
+}
 
 export function ContentPlannerModal({
   channel,
@@ -92,15 +99,22 @@ export function ContentPlannerModal({
   onClose,
   onCreated,
 }: Props) {
-  const [step, setStep] = useState<SheetStep>(prefill?.startStep ?? '1');
-  const [sourceTab, setSourceTab] = useState<'upload' | 'synccut' | 'library'>('upload');
+  const [step, setStep] = useState<SheetStep>(() =>
+    normalizeInitialStep(prefill?.startStep)
+  );
+  const [sourceTab, setSourceTab] = useState<'upload' | 'synccut' | 'library'>(
+    'upload'
+  );
   const [targetDate, setTargetDate] = useState(initialDate);
   const [asset, setAsset] = useState<MediaAsset | null>(prefill?.asset ?? null);
   const [coverVersion, setCoverVersion] = useState(1);
   const [existingMedia, setExistingMedia] = useState<MediaAsset[]>([]);
-  const [synccutEpisodes, setSynccutEpisodes] = useState<SyncCutEpisodeSummary[]>([]);
+  const [synccutEpisodes, setSynccutEpisodes] = useState<
+    SyncCutEpisodeSummary[]
+  >([]);
   const [importingEpId, setImportingEpId] = useState<string | null>(null);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -131,11 +145,8 @@ export function ContentPlannerModal({
   );
   const [activeTab, setActiveTab] = useState<ContentFormat>('YOUTUBE_SHORTS');
   const [generating, setGenerating] = useState(false);
-  const [engineUsedMsg, setEngineUsedMsg] = useState<string | null>(
-    prefill?.engineUsed
-      ? `นำเข้าจาก SyncCut Studio และสร้างคำอธิบายด้วย ${prefill.engineUsed}`
-      : null
-  );
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [copiedActive, setCopiedActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -189,7 +200,11 @@ export function ContentPlannerModal({
 
   function getTargetScheduledMs(t: TargetDraft): number {
     try {
-      const iso = zonedDateTimeToUtcIso(t.targetDate, t.localTime, channel.timezone);
+      const iso = zonedDateTimeToUtcIso(
+        t.targetDate,
+        t.localTime,
+        channel.timezone
+      );
       return new Date(iso).getTime();
     } catch {
       return Number.NaN;
@@ -198,7 +213,12 @@ export function ContentPlannerModal({
 
   function updateTargetDraft(
     socialAccountId: string,
-    patch: Partial<Pick<TargetDraft, 'format' | 'targetDate' | 'localTime' | 'enabled' | 'allowImmediate'>>
+    patch: Partial<
+      Pick<
+        TargetDraft,
+        'format' | 'targetDate' | 'localTime' | 'enabled' | 'allowImmediate'
+      >
+    >
   ) {
     const now = new Date();
     const accMap = new Map(channel.accounts.map((a) => [a.id, a]));
@@ -206,7 +226,11 @@ export function ContentPlannerModal({
       prev.map((item) => {
         if (item.socialAccountId !== socialAccountId) return item;
         const next: TargetDraft = { ...item, ...patch };
-        if (patch.targetDate !== undefined || patch.localTime !== undefined || patch.format !== undefined) {
+        if (
+          patch.targetDate !== undefined ||
+          patch.localTime !== undefined ||
+          patch.format !== undefined
+        ) {
           try {
             const iso = zonedDateTimeToUtcIso(
               next.targetDate,
@@ -224,7 +248,7 @@ export function ContentPlannerModal({
               next.allowImmediate = false;
             }
           } catch {
-            // Keep existing strategy while user is typing partial time
+            // Keep existing strategy while editing partial time
           }
         }
         return next;
@@ -232,7 +256,10 @@ export function ContentPlannerModal({
     );
   }
 
-  function scheduleTargetMinutesAhead(socialAccountId: string, minutesAhead = 15) {
+  function scheduleTargetMinutesAhead(
+    socialAccountId: string,
+    minutesAhead = 15
+  ) {
     const future = new Date(Date.now() + minutesAhead * 60_000);
     const parts = getLocalDateTimeParts(future, channel.timezone);
     updateTargetDraft(socialAccountId, {
@@ -257,11 +284,6 @@ export function ContentPlannerModal({
     [pastEnabledTargets]
   );
 
-  const hasAutoShiftedTargets = useMemo(
-    () => targets.some((t) => t.enabled && t.wasPastSlot && t.targetDate !== targetDate),
-    [targets, targetDate]
-  );
-
   const enabledFormats = useMemo(
     () => targets.filter((t) => t.enabled).map((t) => t.format),
     [targets]
@@ -284,6 +306,13 @@ export function ContentPlannerModal({
 
   const hardErrors = allIssues.filter((i) => i.severity === 'error');
 
+  const hasCaptionsForEnabled = useMemo(
+    () =>
+      enabledFormats.length > 0 &&
+      enabledFormats.every((fmt) => Boolean(platformMeta[fmt])),
+    [enabledFormats, platformMeta]
+  );
+
   async function handleUploadFile(file: File) {
     setErrorMsg(null);
     setUploadPct(0);
@@ -296,7 +325,9 @@ export function ContentPlannerModal({
       setAsset(res.asset);
       setUploadPct(null);
       if (!brief.topic) {
-        const cleanTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+        const cleanTitle = file.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ');
         setBrief((b) => ({ ...b, topic: cleanTitle, hook: cleanTitle }));
       }
       setExistingMedia((list) => [res.asset, ...list]);
@@ -349,9 +380,7 @@ export function ContentPlannerModal({
       setKeyPointsText((res.brief.keyPoints ?? []).join('\n'));
       setHashtagsText((res.brief.coreHashtags ?? []).join(' '));
       setPlatformMeta(res.metadata);
-      setEngineUsedMsg(
-        `นำเข้าจาก SyncCut Studio และสร้างคำอธิบายด้วย ${res.engineUsed}`
-      );
+      setFallbackNotice(null);
       setCoverVersion((v) => v + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -361,7 +390,7 @@ export function ContentPlannerModal({
   }
 
   async function handleGenerateMetadata(
-    advanceToStep3 = true,
+    advanceToStep2 = true,
     onlyFormats?: ContentFormat[]
   ) {
     const targetFormats =
@@ -389,22 +418,28 @@ export function ContentPlannerModal({
         brief: parsedBrief,
       });
       setPlatformMeta((prev) => ({ ...prev, ...res.metadata }));
-      const scopeLabel =
-        onlyFormats && onlyFormats.length === 1
-          ? FORMAT_LABELS[onlyFormats[0]!]
-          : 'ทุกแพลตฟอร์ม';
-      setEngineUsedMsg(
-        res.warning
-          ? res.warning
-          : `สร้างข้อความสำหรับ${scopeLabel}สำเร็จ (${res.engineUsed === 'DETERMINISTIC' ? 'Smart Rule Engine' : res.engineUsed})`
-      );
-      if (advanceToStep3) {
-        setStep('3');
+      if (res.warning) {
+        setFallbackNotice(res.warning);
+      } else if (res.engineUsed === 'DETERMINISTIC') {
+        setFallbackNotice('AI ตอบช้า ใช้ข้อความสำรองชั่วคราว (กดสร้างใหม่ได้)');
+      } else {
+        setFallbackNotice(null);
+      }
+      if (advanceToStep2) {
+        setStep('2');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function handleGoStep2() {
+    if (!hasCaptionsForEnabled && asset && enabledFormats.length > 0) {
+      await handleGenerateMetadata(true);
+    } else {
+      setStep('2');
     }
   }
 
@@ -439,9 +474,28 @@ export function ContentPlannerModal({
     setActiveTab('FACEBOOK_VIDEO');
   }
 
+  async function copyActivePlatformText() {
+    const raw = platformMeta[activeTab] as Record<string, unknown> | undefined;
+    if (!raw) return;
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    const body =
+      activeTab === 'TIKTOK' || activeTab === 'INSTAGRAM_REELS'
+        ? String(raw.caption ?? '').trim()
+        : String(raw.description ?? '').trim();
+    const combined = title && body ? `${title}\n\n${body}` : title || body;
+    if (!combined) return;
+    try {
+      await navigator.clipboard.writeText(combined);
+      setCopiedActive(true);
+      setTimeout(() => setCopiedActive(false), 1600);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }
+
   async function handleSubmit() {
     if (!asset) {
-      setErrorMsg('กรุณาอัปโหลดหรือเลือกไฟล์วิดีโอก่อน');
+      setErrorMsg('กรุณาเลือกไฟล์วิดีโอก่อน');
       setStep('1');
       return;
     }
@@ -453,14 +507,16 @@ export function ContentPlannerModal({
     }
     if (unconfirmedPastTargets.length > 0) {
       setErrorMsg(
-        `เวลาของ ${unconfirmedPastTargets.map((t) => `${t.platform} (${t.targetDate} ${t.localTime})`).join(', ')} ผ่านมาแล้ว กรุณาเลือกเวลาล่วงหน้าหรือยืนยันโพสต์ทันทีในขั้นตอนที่ 1`
+        `เวลาของ ${unconfirmedPastTargets
+          .map((t) => `${t.platform} (${t.localTime})`)
+          .join(', ')} ผ่านมาแล้ว กรุณาเลื่อนเวลาหรือยืนยันโพสต์ทันที`
       );
       setStep('1');
       return;
     }
     if (hardErrors.length > 0) {
       setErrorMsg(hardErrors[0].message);
-      setStep('3');
+      setStep('2');
       return;
     }
 
@@ -518,7 +574,7 @@ export function ContentPlannerModal({
         style={{ borderColor: 'var(--separator)' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sheet Header + Centered 3-Step Apple Segmented Stepper */}
+        {/* Sheet Header + 2-Step Apple Segmented Stepper */}
         <div
           className="apple-glass flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
           style={{ borderColor: 'var(--separator)' }}
@@ -530,26 +586,29 @@ export function ContentPlannerModal({
             />
             <div>
               <h2 className="apple-headline text-[15px] text-apple-label">
-                วางคลิปใหม่ — {channel.name}
+                ลงคลิป — {channel.name}
               </h2>
               <p className="text-[11px] text-apple-secondary tabular-nums">
-                วันที่ {targetDate}
-                {hasAutoShiftedTargets ? ' (บางแพลตฟอร์มเลื่อนวันถัดไปอัตโนมัติ)' : ''} •{' '}
-                {enabledFormats.length} แพลตฟอร์ม
+                {targetDate} • {enabledFormats.length} แพลตฟอร์ม
               </p>
             </div>
           </div>
 
-          <SegmentedControl
+          <SegmentedControl<SheetStep>
             size="sm"
             value={step}
-            onChange={setStep}
+            onChange={(next) => {
+              if (next === '2') {
+                void handleGoStep2();
+              } else {
+                setStep('1');
+              }
+            }}
             options={[
               { value: '1', label: '1. วิดีโอและเวลา' },
-              { value: '2', label: '2. บรีฟหลัก' },
               {
-                value: '3',
-                label: '3. ปรับแต่งแพลตฟอร์ม',
+                value: '2',
+                label: '2. แคปชั่นและโพสต์',
                 dot: hardErrors.length > 0,
               },
             ]}
@@ -559,6 +618,7 @@ export function ContentPlannerModal({
             type="button"
             onClick={onClose}
             className="rounded-full bg-apple-grouped p-1.5 text-apple-secondary transition hover:text-apple-label"
+            aria-label="ปิด"
           >
             <X className="h-4 w-4" />
           </button>
@@ -566,10 +626,10 @@ export function ContentPlannerModal({
 
         {/* Step Content */}
         <div className="flex-1 overflow-y-auto p-6">
-          {/* STEP 1: Video, FFprobe Inspection, Date & Platform Times */}
+          {/* STEP 1: Video, Brief & Platform Times */}
           {step === '1' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Video Picker / Preview */}
+              {/* Left Column: Video Picker / Preview + Essential Brief */}
               <div className="space-y-4 lg:col-span-6">
                 {!asset ? (
                   <div className="space-y-4">
@@ -578,10 +638,10 @@ export function ContentPlannerModal({
                       value={sourceTab}
                       onChange={setSourceTab}
                       options={[
-                        { value: 'upload', label: 'อัปโหลดไฟล์' },
+                        { value: 'upload', label: 'อัปโหลด' },
                         {
                           value: 'synccut',
-                          label: `จาก SyncCut (${synccutEpisodes.length})`,
+                          label: `SyncCut (${synccutEpisodes.length})`,
                         },
                         {
                           value: 'library',
@@ -593,8 +653,27 @@ export function ContentPlannerModal({
                     {sourceTab === 'upload' && (
                       <>
                         <label
-                          className="flex cursor-pointer flex-col items-center justify-center rounded-[18px] border-2 border-dashed bg-apple-grouped/50 p-8 text-center transition hover:border-apple-blue"
-                          style={{ borderColor: 'var(--separator-strong)' }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDraggingFile(true);
+                          }}
+                          onDragLeave={() => setIsDraggingFile(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDraggingFile(false);
+                            const f = e.dataTransfer.files?.[0];
+                            if (f) void handleUploadFile(f);
+                          }}
+                          className={`flex cursor-pointer flex-col items-center justify-center rounded-[18px] border-2 border-dashed p-8 text-center transition ${
+                            isDraggingFile
+                              ? 'border-apple-blue bg-apple-blue/5'
+                              : 'bg-apple-grouped/50 hover:border-apple-blue'
+                          }`}
+                          style={{
+                            borderColor: isDraggingFile
+                              ? 'var(--apple-blue)'
+                              : 'var(--separator-strong)',
+                          }}
                         >
                           <div
                             className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl text-white shadow-sm"
@@ -603,10 +682,10 @@ export function ContentPlannerModal({
                             <Upload className="h-6 w-6" />
                           </div>
                           <span className="text-[14px] font-semibold text-apple-label">
-                            เลือกไฟล์วิดีโอ (.mp4 / .mov)
+                            เลือกหรือลากไฟล์วิดีโอมาวาง
                           </span>
                           <span className="mt-1 text-[12px] text-apple-secondary">
-                            รองรับคลิปแนวตั้ง & คลิปยาวสูงสุด 15 นาที (วิเคราะห์สเปกด้วย FFprobe)
+                            .mp4 / .mov
                           </span>
                           <input
                             type="file"
@@ -620,9 +699,9 @@ export function ContentPlannerModal({
                         </label>
 
                         {uploadPct !== null && (
-                          <div className="apple-card p-3.5 space-y-1.5">
+                          <div className="apple-card space-y-1.5 p-3.5">
                             <div className="flex justify-between text-[12px] font-medium text-apple-label tabular-nums">
-                              <span>กำลังอัปโหลดและวิเคราะห์วิดีโอ...</span>
+                              <span>กำลังอัปโหลด...</span>
                               <span>{uploadPct}%</span>
                             </div>
                             <div className="h-1.5 overflow-hidden rounded-full bg-apple-grouped">
@@ -640,10 +719,10 @@ export function ContentPlannerModal({
                     )}
 
                     {sourceTab === 'synccut' && (
-                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                         {synccutEpisodes.length === 0 ? (
                           <p className="apple-card p-6 text-center text-[12px] text-apple-tertiary">
-                            ไม่พบคลิปที่ Export เสร็จใน SyncCut Studio
+                            ยังไม่มีคลิปที่ Export จาก SyncCut
                           </p>
                         ) : (
                           synccutEpisodes.map((ep) => (
@@ -658,7 +737,7 @@ export function ContentPlannerModal({
                                 <img
                                   src={`/api/integrations/synccut/episodes/${ep.episodeId}/cover`}
                                   alt={ep.cleanTitle}
-                                  className="h-14 w-11 shrink-0 rounded-lg object-cover bg-black"
+                                  className="h-14 w-11 shrink-0 rounded-lg bg-black object-cover"
                                 />
                               ) : (
                                 <div className="flex h-14 w-11 shrink-0 items-center justify-center rounded-lg bg-apple-grouped">
@@ -670,11 +749,10 @@ export function ContentPlannerModal({
                                   {ep.cleanTitle}
                                 </p>
                                 <p className="text-[11px] text-apple-secondary tabular-nums">
-                                  {ep.aspectRatio} •{' '}
+                                  {ep.aspectRatio}
                                   {ep.durationSec !== null
-                                    ? `${Math.round(ep.durationSec)}s`
-                                    : ''}{' '}
-                                  • {ep.hasCover ? 'มีหน้าปก ✓' : 'ไม่มีปก'}
+                                    ? ` • ${Math.round(ep.durationSec)}s`
+                                    : ''}
                                 </p>
                               </div>
                               <span className="shrink-0 text-[11px] font-semibold text-apple-blue">
@@ -691,7 +769,7 @@ export function ContentPlannerModal({
                     {sourceTab === 'library' && (
                       <div className="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto pr-1">
                         {existingMedia.length === 0 ? (
-                          <p className="col-span-2 apple-card p-6 text-center text-[12px] text-apple-tertiary">
+                          <p className="apple-card col-span-2 p-6 text-center text-[12px] text-apple-tertiary">
                             ยังไม่มีวิดีโอในคลัง
                           </p>
                         ) : (
@@ -735,7 +813,7 @@ export function ContentPlannerModal({
                     )}
                   </div>
                 ) : (
-                  <div className="apple-card overflow-hidden p-3.5 space-y-3">
+                  <div className="apple-card space-y-3 overflow-hidden p-3.5">
                     <div className="overflow-hidden rounded-[12px] bg-black">
                       <video
                         src={`/api/media/${asset.id}/stream`}
@@ -745,10 +823,9 @@ export function ContentPlannerModal({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                      <span className="font-medium text-apple-label tabular-nums">
+                      <span className="font-medium text-apple-secondary tabular-nums">
                         {asset.probe.width}×{asset.probe.height} •{' '}
                         {Math.round(asset.probe.durationSec)}s •{' '}
-                        {asset.probe.videoCodec.toUpperCase()} •{' '}
                         {(asset.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB
                       </span>
                       <button
@@ -760,38 +837,41 @@ export function ContentPlannerModal({
                       </button>
                     </div>
 
-                    {/* Custom Cover (from SyncCut or manual upload) */}
-                    <div className="flex items-center justify-between gap-3 rounded-[12px] border bg-apple-grouped/50 p-2.5" style={{ borderColor: 'var(--separator)' }}>
+                    {/* Cover */}
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-[12px] border bg-apple-grouped/50 p-2.5"
+                      style={{ borderColor: 'var(--separator)' }}
+                    >
                       <div className="flex items-center gap-2.5">
                         {asset.customCoverKey ? (
                           <img
                             src={`/api/media/${asset.id}/custom-cover?v=${coverVersion}`}
-                            alt="Custom Cover"
-                            className="h-12 w-10 shrink-0 rounded-lg object-cover border"
+                            alt="Cover"
+                            className="h-12 w-10 shrink-0 rounded-lg border object-cover"
                             style={{ borderColor: 'var(--apple-green)' }}
                           />
                         ) : (
-                          <div className="flex h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-apple-card border" style={{ borderColor: 'var(--separator)' }}>
+                          <div
+                            className="flex h-12 w-10 shrink-0 items-center justify-center rounded-lg border bg-apple-card"
+                            style={{ borderColor: 'var(--separator)' }}
+                          >
                             <ImagePlus className="h-4 w-4 text-apple-tertiary" />
                           </div>
                         )}
-                        <div>
-                          <p className="text-[12px] font-semibold text-apple-label">
-                            {asset.customCoverKey
-                              ? asset.sourceMeta?.sourceApp
-                                ? `หน้าปกจาก ${asset.sourceMeta.sourceApp} ✓`
-                                : 'หน้าปกกำหนดเอง ✓'
-                              : 'ยังไม่มีหน้าปกกำหนดเอง'}
-                          </p>
-                          <p className="text-[10.5px] text-apple-secondary">
-                            แนบอัตโนมัติทุกแพลตฟอร์ม: YouTube / FB Reels / IG (Cover URL) / TikTok & Shorts (เฟรมปก 0.15s)
-                          </p>
-                        </div>
+                        <p className="text-[12px] font-medium text-apple-label">
+                          {asset.customCoverKey
+                            ? 'หน้าปกคลิป'
+                            : 'ยังไม่มีหน้าปก'}
+                        </p>
                       </div>
 
                       <label className="apple-btn-secondary cursor-pointer py-1 px-2.5 text-[11px]">
                         <ImagePlus className="h-3.5 w-3.5 text-apple-blue" />
-                        {uploadingCover ? 'กำลังอัปโหลด...' : 'อัปโหลดปก'}
+                        {uploadingCover
+                          ? 'กำลังอัปโหลด...'
+                          : asset.customCoverKey
+                            ? 'เปลี่ยนปก'
+                            : 'เพิ่มปก'}
                         <input
                           type="file"
                           accept="image/*"
@@ -804,12 +884,10 @@ export function ContentPlannerModal({
                       </label>
                     </div>
 
-                    {asset.thumbnailPaths.length > 0 && (
+                    {!asset.customCoverKey && asset.thumbnailPaths.length > 0 && (
                       <div>
                         <p className="mb-1.5 text-[11px] font-medium text-apple-secondary">
-                          {asset.customCoverKey
-                            ? 'หรือสลับเลือกเฟรมจากวิดีโอ'
-                            : 'เลือกภาพปกจากวิดีโอ (Thumbnail)'}
+                          เลือกเฟรมจากวิดีโอ
                         </p>
                         <div className="grid grid-cols-4 gap-2">
                           {asset.thumbnailPaths.map((_, idx) => {
@@ -841,7 +919,7 @@ export function ContentPlannerModal({
                               >
                                 <img
                                   src={`/api/media/${asset.id}/thumbnail/${idx}`}
-                                  alt={`Thumb ${idx + 1}`}
+                                  alt={`Frame ${idx + 1}`}
                                   className="h-14 w-full object-cover"
                                 />
                               </button>
@@ -851,49 +929,196 @@ export function ContentPlannerModal({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between rounded-[11px] bg-apple-grouped px-3 py-2">
-                      <span className="text-[11.5px] text-apple-secondary">
-                        Faststart (IG/FB):{' '}
-                        {asset.probe.hasFaststartMoov === true ? (
-                          <strong className="text-apple-green">พร้อม ✓</strong>
-                        ) : (
-                          <strong className="text-apple-orange">
-                            แนะนำ Optimize
-                          </strong>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleOptimizeVideo()}
-                        disabled={optimizing}
-                        className="apple-btn-secondary py-1 px-3 text-[11.5px]"
-                      >
-                        <Wand2 className="h-3 w-3" />
-                        {optimizing ? 'กำลัง Optimize...' : 'Optimize (FFmpeg)'}
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleGenerateMetadata(true)}
-                      disabled={generating || enabledFormats.length === 0}
-                      className="apple-btn-primary w-full justify-center py-2.5 text-[13px]"
-                    >
-                      <Sparkles className="h-4 w-4" />
-                      {generating
-                        ? 'กำลังสร้างชื่อและคำอธิบาย AI...'
-                        : 'สร้างคำอธิบาย AI ทั้ง 4 แพลตฟอร์ม & ไปหน้าพร้อมลงทันที →'}
-                    </button>
+                    {/* Faststart warning: ONLY show when action needed */}
+                    {asset.probe.hasFaststartMoov === false && (
+                      <div className="flex items-center justify-between rounded-[11px] bg-amber-500/10 px-3 py-2">
+                        <span className="text-[11.5px] font-medium text-apple-orange">
+                          ไฟล์ยังไม่ได้จัดเรียงสำหรับสตรีมมิง
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleOptimizeVideo()}
+                          disabled={optimizing}
+                          className="apple-btn-secondary py-1 px-3 text-[11.5px]"
+                        >
+                          <Wand2 className="h-3 w-3" />
+                          {optimizing
+                            ? 'กำลังปรับไฟล์...'
+                            : 'ปรับไฟล์ให้พร้อมโพสต์'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                {/* Essential Brief (inline in Step 1) */}
+                <InsetGroup title="เนื้อหาคลิป">
+                  <InsetRow className="space-y-1.5">
+                    <label className="text-[12px] font-medium text-apple-secondary">
+                      หัวข้อคลิป
+                    </label>
+                    <input
+                      value={brief.topic}
+                      onChange={(e) =>
+                        setBrief((b) => ({ ...b, topic: e.target.value }))
+                      }
+                      placeholder="คลิปนี้เกี่ยวกับอะไร?"
+                      className="apple-input"
+                    />
+                  </InsetRow>
+                  <InsetRow className="flex items-center justify-between gap-3">
+                    <span className="text-[12px] font-medium text-apple-secondary">
+                      ภาษา
+                    </span>
+                    <SegmentedControl
+                      size="sm"
+                      value={brief.language}
+                      onChange={(val) =>
+                        setBrief((b) => ({ ...b, language: val }))
+                      }
+                      options={[
+                        { value: 'th', label: 'ไทย' },
+                        { value: 'en', label: 'English' },
+                        { value: 'bilingual', label: 'ไทย + EN' },
+                      ]}
+                    />
+                  </InsetRow>
+                  <InsetRow>
+                    <details className="group">
+                      <summary className="cursor-pointer select-none text-[12px] font-medium text-apple-blue hover:underline">
+                        รายละเอียดบรีฟเพิ่มเติม
+                      </summary>
+                      <div className="mt-3 space-y-3">
+                        <div className="space-y-1">
+                          <label className="text-[11.5px] font-medium text-apple-secondary">
+                            Hook
+                          </label>
+                          <input
+                            value={brief.hook}
+                            onChange={(e) =>
+                              setBrief((b) => ({ ...b, hook: e.target.value }))
+                            }
+                            className="apple-input"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11.5px] font-medium text-apple-secondary">
+                            สรุปเนื้อหา
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={brief.summary}
+                            onChange={(e) =>
+                              setBrief((b) => ({
+                                ...b,
+                                summary: e.target.value,
+                              }))
+                            }
+                            className="apple-input"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11.5px] font-medium text-apple-secondary">
+                            จุดเด่น
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={keyPointsText}
+                            onChange={(e) => setKeyPointsText(e.target.value)}
+                            className="apple-input"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label className="text-[11.5px] font-medium text-apple-secondary">
+                              Hashtags หลัก
+                            </label>
+                            <input
+                              value={hashtagsText}
+                              onChange={(e) => setHashtagsText(e.target.value)}
+                              className="apple-input"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[11.5px] font-medium text-apple-secondary">
+                              Call to Action
+                            </label>
+                            <input
+                              value={brief.cta}
+                              onChange={(e) =>
+                                setBrief((b) => ({ ...b, cta: e.target.value }))
+                              }
+                              className="apple-input"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label className="text-[11.5px] font-medium text-apple-secondary">
+                              โทนเสียง
+                            </label>
+                            <select
+                              value={brief.tone}
+                              onChange={(e) =>
+                                setBrief((b) => ({
+                                  ...b,
+                                  tone: e.target.value as ToneStyle,
+                                }))
+                              }
+                              className="apple-input"
+                            >
+                              <option value="FRIENDLY">เป็นกันเอง</option>
+                              <option value="STORY">เล่าเรื่อง / ซีรีส์</option>
+                              <option value="EDUCATIONAL">ให้ความรู้</option>
+                              <option value="ENTERTAINING">สนุกสนาน</option>
+                              <option value="PROFESSIONAL">ทางการ</option>
+                              <option value="URGENT_HOOK">พาดหัวแรง</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[11.5px] font-medium text-apple-secondary">
+                              ชื่อซีรีส์
+                            </label>
+                            <input
+                              value={brief.series || ''}
+                              onChange={(e) =>
+                                setBrief((b) => ({
+                                  ...b,
+                                  series: e.target.value,
+                                }))
+                              }
+                              className="apple-input"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11.5px] font-medium text-apple-secondary">
+                            Chapters
+                          </label>
+                          <input
+                            value={brief.timestampsText || ''}
+                            onChange={(e) =>
+                              setBrief((b) => ({
+                                ...b,
+                                timestampsText: e.target.value,
+                              }))
+                            }
+                            placeholder="00:00 เกริ่นนำ | 01:20 ขั้นตอน"
+                            className="apple-input"
+                          />
+                        </div>
+                      </div>
+                    </details>
+                  </InsetRow>
+                </InsetGroup>
               </div>
 
-              {/* Date & Platform Targets */}
+              {/* Right Column: Date & Platform Targets */}
               <div className="space-y-4 lg:col-span-6">
-                <InsetGroup title="วันที่ลงคลิป">
+                <InsetGroup>
                   <InsetRow className="flex items-center justify-between">
                     <span className="text-[13px] font-medium text-apple-label">
-                      วันที่เป้าหมาย
+                      วันที่
                     </span>
                     <input
                       type="date"
@@ -904,7 +1129,7 @@ export function ContentPlannerModal({
                   </InsetRow>
                 </InsetGroup>
 
-                <InsetGroup title="แพลตฟอร์ม & เวลาแยกตามวันในสัปดาห์">
+                <InsetGroup title="แพลตฟอร์มและเวลา">
                   {targets.map((t) => {
                     const fbTooLong =
                       t.format === 'FACEBOOK_REELS' &&
@@ -912,7 +1137,9 @@ export function ContentPlannerModal({
                       asset.probe.durationSec > 90;
                     const schedMs = getTargetScheduledMs(t);
                     const isPastDue =
-                      t.enabled && Number.isFinite(schedMs) && schedMs <= Date.now();
+                      t.enabled &&
+                      Number.isFinite(schedMs) &&
+                      schedMs <= Date.now();
                     const isAutoShifted =
                       t.wasPastSlot && t.targetDate !== targetDate && !isPastDue;
 
@@ -923,7 +1150,9 @@ export function ContentPlannerModal({
                             <AppleSwitch
                               checked={t.enabled}
                               onChange={(val) =>
-                                updateTargetDraft(t.socialAccountId, { enabled: val })
+                                updateTargetDraft(t.socialAccountId, {
+                                  enabled: val,
+                                })
                               }
                             />
                             <PlatformPill platform={t.platform} />
@@ -947,13 +1176,13 @@ export function ContentPlannerModal({
                                 <option value="TIKTOK">TikTok</option>
                               )}
                               {t.platform === 'INSTAGRAM' && (
-                                <option value="INSTAGRAM_REELS">IG Reels</option>
+                                <option value="INSTAGRAM_REELS">
+                                  IG Reels
+                                </option>
                               )}
                               {t.platform === 'FACEBOOK' && (
                                 <>
-                                  <option value="FACEBOOK_REELS">
-                                    Reels (≤90s)
-                                  </option>
+                                  <option value="FACEBOOK_REELS">Reels</option>
                                   <option value="FACEBOOK_VIDEO">
                                     วิดีโอเพจ
                                   </option>
@@ -988,37 +1217,33 @@ export function ContentPlannerModal({
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between pl-1">
-                          <span className="text-[11px] text-apple-tertiary">
-                            {t.accountName}
-                          </span>
-                          <StrategyBadge strategy={t.strategy} isPastDue={isPastDue} />
-                        </div>
-
                         {isAutoShifted && t.enabled && (
                           <div
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[11.5px]"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-3 py-1.5 text-[11.5px]"
                             style={{
                               backgroundColor: 'rgba(255, 149, 0, 0.12)',
                               color: 'var(--apple-orange)',
                             }}
                           >
                             <span>
-                              เวลาแนะนำของวันนี้ ({t.nominalLocalTime}) ผ่านมาแล้ว • เลื่อนเป็นรอบถัดไป ({t.targetDate} {t.localTime}) เพื่อกันโพสต์ทันที
+                              เลยเวลาวันนี้แล้ว · เลื่อนเป็น {t.targetDate}{' '}
+                              {t.localTime}
                             </span>
                             <button
                               type="button"
-                              onClick={() => scheduleTargetMinutesAhead(t.socialAccountId, 15)}
+                              onClick={() =>
+                                scheduleTargetMinutesAhead(t.socialAccountId, 15)
+                              }
                               className="font-semibold underline"
                             >
-                              ตั้งเป็นวันนี้ +15 นาที
+                              ลงใน 15 นาที
                             </button>
                           </div>
                         )}
 
                         {isPastDue && (
                           <div
-                            className="space-y-2 rounded-[10px] px-3 py-2 text-[11.5px]"
+                            className="space-y-1.5 rounded-[10px] px-3 py-2 text-[11.5px]"
                             style={{
                               backgroundColor: 'rgba(255, 59, 48, 0.10)',
                               color: 'var(--apple-red)',
@@ -1026,17 +1251,22 @@ export function ContentPlannerModal({
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span>
-                                ⚠️ เวลาที่เลือก ({t.targetDate} {t.localTime}) ผ่านมาแล้ว — ระบบจะโพสต์ทันทีที่กดวางคลิป
+                                เลยเวลาที่เลือกแล้ว ({t.localTime})
                               </span>
                               <button
                                 type="button"
-                                onClick={() => scheduleTargetMinutesAhead(t.socialAccountId, 15)}
+                                onClick={() =>
+                                  scheduleTargetMinutesAhead(
+                                    t.socialAccountId,
+                                    15
+                                  )
+                                }
                                 className="font-semibold underline"
                               >
-                                เลื่อนเป็น +15 นาที (ตั้งเวลาล่วงหน้า)
+                                เลื่อน +15 นาที
                               </button>
                             </div>
-                            <label className="flex items-center gap-2 text-[11.5px] font-medium cursor-pointer select-none">
+                            <label className="flex cursor-pointer select-none items-center gap-2 text-[11.5px] font-medium">
                               <input
                                 type="checkbox"
                                 checked={Boolean(t.allowImmediate)}
@@ -1046,21 +1276,22 @@ export function ContentPlannerModal({
                                   })
                                 }
                               />
-                              <span>ยืนยันต้องการโพสต์คลิปนี้ทันที</span>
+                              <span>ยืนยันโพสต์ทันที</span>
                             </label>
                           </div>
                         )}
 
                         {fbTooLong && t.enabled && (
                           <div
-                            className="flex items-center justify-between rounded-[10px] px-3 py-2 text-[11.5px]"
+                            className="flex items-center justify-between rounded-[10px] px-3 py-1.5 text-[11.5px]"
                             style={{
                               backgroundColor: 'rgba(255, 149, 0, 0.12)',
                               color: 'var(--apple-orange)',
                             }}
                           >
                             <span>
-                              ยาว {Math.round(asset.probe.durationSec)}s เกิน FB Reels (90s)
+                              ยาว {Math.round(asset.probe.durationSec)}s เกิน
+                              Reels (90s)
                             </span>
                             <button
                               type="button"
@@ -1080,186 +1311,8 @@ export function ContentPlannerModal({
             </div>
           )}
 
-          {/* STEP 2: Master Brief & 1-Click Generation */}
+          {/* STEP 2: Per-Platform Captions & Publish */}
           {step === '2' && (
-            <div className="mx-auto max-w-2xl space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="apple-headline text-[16px] text-apple-label">
-                    บรีฟหลักของคลิป (Master Brief)
-                  </h3>
-                  <p className="text-[12.5px] text-apple-secondary">
-                    กรอกเนื้อหาครั้งเดียว แล้วให้ระบบปรับแต่งชื่อและคำอธิบายให้เหมาะกับแต่ละแพลตฟอร์มอัตโนมัติ
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateMetadata(true)}
-                  disabled={generating || enabledFormats.length === 0}
-                  className="apple-btn-primary"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  {generating ? 'กำลังสร้าง...' : 'สร้างคำอธิบายทุกแพลตฟอร์ม'}
-                </button>
-              </div>
-
-              <InsetGroup title="เนื้อหาหลัก">
-                <InsetRow className="space-y-1.5">
-                  <label className="text-[12px] font-medium text-apple-secondary">
-                    หัวข้อคลิป (Topic)
-                  </label>
-                  <input
-                    value={brief.topic}
-                    onChange={(e) =>
-                      setBrief((b) => ({ ...b, topic: e.target.value }))
-                    }
-                    placeholder="เช่น 5 เทคนิคประหยัดเวลาตัดต่อคลิปใน 1 นาที"
-                    className="apple-input"
-                  />
-                </InsetRow>
-                <InsetRow className="space-y-1.5">
-                  <label className="text-[12px] font-medium text-apple-secondary">
-                    ประโยคเปิดดึงดูด (Hook)
-                  </label>
-                  <input
-                    value={brief.hook}
-                    onChange={(e) =>
-                      setBrief((b) => ({ ...b, hook: e.target.value }))
-                    }
-                    placeholder="เช่น อย่าเพิ่งลงคลิปถ้ายังไม่ได้ตั้งค่า 3 จุดนี้!"
-                    className="apple-input"
-                  />
-                </InsetRow>
-                <InsetRow className="space-y-1.5">
-                  <label className="text-[12px] font-medium text-apple-secondary">
-                    สรุปเนื้อหา (Summary)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={brief.summary}
-                    onChange={(e) =>
-                      setBrief((b) => ({ ...b, summary: e.target.value }))
-                    }
-                    placeholder="อธิบายสั้นๆ ว่าคนดูจะได้อะไรจากคลิปนี้"
-                    className="apple-input"
-                  />
-                </InsetRow>
-                <InsetRow className="space-y-1.5">
-                  <label className="text-[12px] font-medium text-apple-secondary">
-                    จุดเด่น / Key Points (ขึ้นบรรทัดใหม่ทีละข้อ)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={keyPointsText}
-                    onChange={(e) => setKeyPointsText(e.target.value)}
-                    placeholder={'ตั้งเวลาลงต่างกันตามแพลตฟอร์ม\nตรวจสัดส่วน 9:16 และ Faststart'}
-                    className="apple-input"
-                  />
-                </InsetRow>
-              </InsetGroup>
-
-              <InsetGroup title="สไตล์ & แฮชแท็ก">
-                <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-apple-secondary">
-                      Hashtags หลัก (เว้นวรรค)
-                    </label>
-                    <input
-                      value={hashtagsText}
-                      onChange={(e) => setHashtagsText(e.target.value)}
-                      placeholder="#ตัดต่อวิดีโอ #ครีเอเตอร์"
-                      className="apple-input"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-apple-secondary">
-                      Call to Action
-                    </label>
-                    <input
-                      value={brief.cta}
-                      onChange={(e) =>
-                        setBrief((b) => ({ ...b, cta: e.target.value }))
-                      }
-                      placeholder="เช่น กด Save เก็บไว้ดูได้เลย"
-                      className="apple-input"
-                    />
-                  </div>
-                </InsetRow>
-                <InsetRow className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <span className="block text-[11.5px] font-medium text-apple-secondary">
-                      ภาษา
-                    </span>
-                    <SegmentedControl
-                      size="sm"
-                      value={brief.language}
-                      onChange={(val) =>
-                        setBrief((b) => ({ ...b, language: val }))
-                      }
-                      options={[
-                        { value: 'th', label: 'ไทย' },
-                        { value: 'en', label: 'English' },
-                        { value: 'bilingual', label: 'ไทย + EN' },
-                      ]}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <span className="block text-[11.5px] font-medium text-apple-secondary">
-                      โทนเสียง
-                    </span>
-                    <select
-                      value={brief.tone}
-                      onChange={(e) =>
-                        setBrief((b) => ({
-                          ...b,
-                          tone: e.target.value as ToneStyle,
-                        }))
-                      }
-                      className="apple-input w-auto"
-                    >
-                      <option value="FRIENDLY">เป็นกันเอง (Friendly)</option>
-                      <option value="STORY">เล่าเรื่อง / ซีรีส์ / ลึกลับ (Story)</option>
-                      <option value="EDUCATIONAL">ให้ความรู้ (Educational)</option>
-                      <option value="ENTERTAINING">สนุกสนาน (Entertaining)</option>
-                      <option value="PROFESSIONAL">ทางการ (Professional)</option>
-                      <option value="URGENT_HOOK">พาดหัวหยุดนิ้ว (Hook)</option>
-                    </select>
-                  </div>
-                </InsetRow>
-                <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-apple-secondary">
-                      ชื่อซีรีส์ (ถ้ามี · ช่วยตั้งแท็กและไม่สปอยล์ตอนจบ)
-                    </label>
-                    <input
-                      value={brief.series || ''}
-                      onChange={(e) =>
-                        setBrief((b) => ({ ...b, series: e.target.value }))
-                      }
-                      placeholder="เช่น หอพักหลอนชั้น 4"
-                      className="apple-input"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-apple-secondary">
-                      Chapters สำหรับคลิปยาว (ถ้ามี)
-                    </label>
-                    <input
-                      value={brief.timestampsText || ''}
-                      onChange={(e) =>
-                        setBrief((b) => ({ ...b, timestampsText: e.target.value }))
-                      }
-                      placeholder="เช่น 00:00 เกริ่นนำ | 01:20 ขั้นตอน"
-                      className="apple-input"
-                    />
-                  </div>
-                </InsetRow>
-              </InsetGroup>
-            </div>
-          )}
-
-          {/* STEP 3: Per-Platform Metadata Refinement */}
-          {step === '3' && (
             <div className="mx-auto max-w-3xl space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <SegmentedControl
@@ -1278,13 +1331,26 @@ export function ContentPlannerModal({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleGenerateMetadata(false, [activeTab])}
+                    onClick={() => void copyActivePlatformText()}
+                    className="apple-btn-secondary text-[12px]"
+                  >
+                    {copiedActive ? (
+                      <Check className="h-3.5 w-3.5 text-apple-green" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedActive ? 'คัดลอกแล้ว' : 'คัดลอก'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleGenerateMetadata(false, [activeTab])
+                    }
                     disabled={generating}
                     className="apple-btn-secondary text-[12px]"
-                    title="สร้างใหม่เฉพาะแพลตฟอร์มที่เปิดอยู่ โดยไม่ทับข้อความแพลตฟอร์มอื่น"
                   >
                     <RefreshCw className="h-3.5 w-3.5 text-apple-blue" />
-                    {generating ? 'กำลังสร้าง...' : 'สร้างเฉพาะแท็บนี้'}
+                    {generating ? 'กำลังสร้าง...' : 'สร้างแท็บนี้ใหม่'}
                   </button>
                   <button
                     type="button"
@@ -1293,32 +1359,15 @@ export function ContentPlannerModal({
                     className="apple-btn-secondary text-[12px]"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-apple-blue" />
-                    {generating ? 'กำลังสร้าง...' : 'สร้างใหม่ทุกแพลตฟอร์ม'}
+                    {generating ? 'กำลังสร้าง...' : 'สร้างใหม่ทั้งหมด'}
                   </button>
                 </div>
               </div>
 
-              <PlatformCopyInsightsCard
-                format={activeTab}
-                meta={platformMeta[activeTab] as Record<string, unknown> | undefined}
-              />
-
-              {engineUsedMsg && (
-                <div
-                  className={
-                    /DETERMINISTIC/i.test(engineUsedMsg)
-                      ? 'flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-800'
-                      : 'text-[12px] font-medium text-apple-green'
-                  }
-                >
-                  {/DETERMINISTIC/i.test(engineUsedMsg) && (
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  )}
-                  <span>
-                    {/DETERMINISTIC/i.test(engineUsedMsg)
-                      ? `${engineUsedMsg} — ระบบ AI ตอบสนองช้าจึงใช้ชุดข้อความสำรองชั่วคราว (กด "สร้างใหม่อัตโนมัติ" เพื่อลองสร้างด้วย AI อีกครั้ง)`
-                      : engineUsedMsg}
-                  </span>
+              {fallbackNotice && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-800">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>{fallbackNotice}</span>
                 </div>
               )}
 
@@ -1374,7 +1423,9 @@ export function ContentPlannerModal({
                       thumbOffsetMs: 0,
                     }
                   }
-                  onChange={(next) => updateFormatMeta('INSTAGRAM_REELS', next)}
+                  onChange={(next) =>
+                    updateFormatMeta('INSTAGRAM_REELS', next)
+                  }
                 />
               )}
 
@@ -1396,7 +1447,7 @@ export function ContentPlannerModal({
               )}
 
               {allIssues.length > 0 && (
-                <div className="apple-card p-3.5 space-y-1.5">
+                <div className="apple-card space-y-1.5 p-3.5">
                   {allIssues.map((iss, idx) => (
                     <div
                       key={idx}
@@ -1431,39 +1482,38 @@ export function ContentPlannerModal({
               <span className="font-medium text-apple-red">{errorMsg}</span>
             ) : unconfirmedPastTargets.length > 0 ? (
               <span className="font-medium text-apple-red">
-                มี {unconfirmedPastTargets.length} แพลตฟอร์มที่เลยเวลาแล้ว — กรุณาเลื่อนเวลาหรือยืนยันโพสต์ทันที
+                มี {unconfirmedPastTargets.length} แพลตฟอร์มที่เลยเวลาแล้ว
               </span>
             ) : hardErrors.length === 0 && asset ? (
               <span className="inline-flex items-center gap-1.5 font-medium text-apple-green">
                 <CheckCircle2 className="h-4 w-4" />
-                พร้อมจัดตารางลง {enabledFormats.length} แพลตฟอร์ม
+                พร้อมลง {enabledFormats.length} แพลตฟอร์ม
               </span>
-            ) : (
-              <span className="text-apple-secondary">
-                ขั้นตอนที่ {step} จาก 3
-              </span>
-            )}
+            ) : null}
           </div>
 
           <div className="flex items-center gap-2">
-            {step !== '1' && (
+            {step === '2' ? (
               <button
                 type="button"
-                onClick={() => setStep(step === '3' ? '2' : '1')}
+                onClick={() => setStep('1')}
                 className="apple-btn-secondary"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 ย้อนกลับ
               </button>
-            )}
-
-            {step !== '3' && (
+            ) : (
               <button
                 type="button"
-                onClick={() => setStep(step === '1' ? '2' : '3')}
+                onClick={() => void handleGoStep2()}
+                disabled={generating || enabledFormats.length === 0}
                 className="apple-btn-secondary"
               >
-                ถัดไป
+                {generating
+                  ? 'กำลังสร้าง...'
+                  : hasCaptionsForEnabled
+                    ? 'ถัดไป'
+                    : 'สร้างแคปชั่นและไปต่อ'}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}
@@ -1475,130 +1525,10 @@ export function ContentPlannerModal({
               className="apple-btn-primary"
             >
               <Film className="h-4 w-4" />
-              {submitting
-                ? 'กำลังบันทึก...'
-                : 'วางคลิป & เริ่มระบบอัตโนมัติ'}
+              {submitting ? 'กำลังบันทึก...' : 'ตั้งเวลาลงคลิป'}
             </button>
           </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-function PlatformCopyInsightsCard({
-  format,
-  meta,
-}: {
-  format: ContentFormat;
-  meta: Record<string, unknown> | undefined;
-}) {
-  const [copiedField, setCopiedField] = useState<'title' | 'body' | null>(null);
-  const insight: PlatformCopyInsight = useMemo(
-    () => analyzePlatformCopy(format, meta),
-    [format, meta]
-  );
-  const guide = PLATFORM_COPY_GUIDES[format];
-  const titleVal = String(meta?.title ?? '').trim();
-  const bodyVal = String(
-    format === 'TIKTOK' || format === 'INSTAGRAM_REELS'
-      ? meta?.caption ?? ''
-      : meta?.description ?? ''
-  ).trim();
-
-  async function copyText(field: 'title' | 'body', text: string) {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1600);
-    } catch {}
-  }
-
-  const scoreTone =
-    insight.grade === 'EXCELLENT'
-      ? { bg: 'rgba(52, 199, 89, 0.14)', color: 'var(--apple-green)', label: 'ดีมาก' }
-      : insight.grade === 'GOOD'
-        ? { bg: 'rgba(255, 149, 0, 0.14)', color: 'var(--apple-orange)', label: 'ปรับได้อีก' }
-        : { bg: 'rgba(255, 59, 48, 0.14)', color: 'var(--apple-red)', label: 'ควรปรับปรุง' };
-
-  return (
-    <div className="apple-card space-y-2.5 p-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums"
-            style={{ backgroundColor: scoreTone.bg, color: scoreTone.color }}
-          >
-            คะแนน SEO/อัลกอริทึม {insight.score}/100 · {scoreTone.label}
-          </span>
-          <span className="text-[11px] text-apple-secondary">
-            ตัวชี้วัดหลัก: <strong className="text-apple-label">{insight.primarySignal}</strong>
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {guide.titleVisibleChars !== null && titleVal && (
-            <button
-              type="button"
-              onClick={() => void copyText('title', titleVal)}
-              className="apple-btn-secondary py-1 px-2 text-[11px]"
-            >
-              {copiedField === 'title' ? (
-                <Check className="h-3 w-3 text-apple-green" />
-              ) : (
-                <Copy className="h-3 w-3" />
-              )}
-              {copiedField === 'title' ? 'คัดลอกชื่อแล้ว' : 'คัดลอกชื่อ'}
-            </button>
-          )}
-          {bodyVal && (
-            <button
-              type="button"
-              onClick={() => void copyText('body', bodyVal)}
-              className="apple-btn-secondary py-1 px-2 text-[11px]"
-            >
-              {copiedField === 'body' ? (
-                <Check className="h-3 w-3 text-apple-green" />
-              ) : (
-                <Copy className="h-3 w-3" />
-              )}
-              {copiedField === 'body' ? 'คัดลอกแล้ว' : 'คัดลอกคำอธิบาย'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div
-        className="rounded-[12px] border bg-apple-grouped/60 px-3 py-2 text-[11.5px]"
-        style={{ borderColor: 'var(--separator)' }}
-      >
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-apple-secondary">
-          <span>
-            ตัวอย่างบนจอมือถือก่อนถูกตัด (&ldquo;...เพิ่มเติม&rdquo;) ·{' '}
-            <span className="tabular-nums">
-              {insight.aboveFoldChars}/{insight.aboveFoldLimit} ตัวอักษร
-            </span>
-          </span>
-          <span className="tabular-nums">
-            แฮชแท็ก: #{insight.hashtagCount} (แนะนำ {insight.recommendedHashtagRange})
-          </span>
-        </div>
-        <p className="font-medium text-apple-label break-words">
-          {insight.aboveFoldText || <span className="text-apple-tertiary">(ยังไม่มีข้อความ)</span>}
-          {insight.isTruncatedAboveFold && (
-            <span className="ml-1 text-[10.5px] font-semibold text-apple-orange">...เพิ่มเติม</span>
-          )}
-        </p>
-      </div>
-
-      <div className="space-y-1 text-[11px] text-apple-secondary">
-        <p className="text-[10.5px] text-apple-tertiary">สูตรแพลตฟอร์ม: {guide.formulaTh}</p>
-        {insight.tips.map((tip, idx) => (
-          <p key={idx} className="text-apple-label">
-            • {tip}
-          </p>
-        ))}
       </div>
     </div>
   );
@@ -1609,23 +1539,22 @@ function LimitBar({
   current,
   max,
   recommendedMax,
-  unit,
 }: {
   label: string;
   current: number;
   max: number;
   recommendedMax?: number;
-  unit: string;
 }) {
   const over = current > max;
-  const overRec = !over && recommendedMax !== undefined && current > recommendedMax;
+  const overRec =
+    !over && recommendedMax !== undefined && current > recommendedMax;
   const pct = Math.min(100, Math.round((current / max) * 100));
   return (
     <div className="space-y-1">
       <div className="flex justify-between gap-2 text-[11.5px]">
         <span className="font-medium text-apple-secondary">{label}</span>
         <span
-          className={`tabular-nums font-medium ${
+          className={`font-medium tabular-nums ${
             over
               ? 'text-apple-red'
               : overRec
@@ -1633,8 +1562,7 @@ function LimitBar({
                 : 'text-apple-tertiary'
           }`}
         >
-          {current.toLocaleString()} / {max.toLocaleString()} {unit}
-          {recommendedMax !== undefined ? ` (ไม่บังคลิป ≤${recommendedMax})` : ''}
+          {current.toLocaleString()} / {max.toLocaleString()}
         </span>
       </div>
       <div className="h-1 overflow-hidden rounded-full bg-apple-grouped">
@@ -1667,113 +1595,98 @@ function YouTubeEditor({
   const tagsLen = calculateYouTubeTagsLength(meta.tags ?? []);
 
   return (
-    <div className="space-y-4">
-      <InsetGroup title={FORMAT_LABELS[format]}>
-        <InsetRow className="space-y-2">
-          <LimitBar
-            label="ชื่อคลิป (Title)"
-            current={meta.title.length}
-            max={100}
-            recommendedMax={format === 'YOUTUBE_SHORTS' ? 55 : 72}
-            unit="ตัวอักษร"
-          />
-          <input
-            value={meta.title}
-            onChange={(e) => onChange({ title: e.target.value })}
-            className="apple-input"
-          />
-        </InsetRow>
-        <InsetRow className="space-y-2">
-          <LimitBar
-            label="คำอธิบาย (YouTube นับเป็น UTF-8 Bytes)"
-            current={descBytes}
-            max={5000}
-            unit="bytes"
-          />
-          <textarea
-            rows={5}
-            value={meta.description}
-            onChange={(e) => onChange({ description: e.target.value })}
-            className="apple-input"
-          />
-        </InsetRow>
-        <InsetRow className="space-y-2">
-          <LimitBar
-            label="Tags (คั่นด้วย ,)"
-            current={tagsLen}
-            max={500}
-            unit="chars"
-          />
-          <input
-            value={(meta.tags ?? []).join(', ')}
-            onChange={(e) =>
-              onChange({
-                tags: e.target.value
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-              })
-            }
-            className="apple-input"
-          />
-        </InsetRow>
-        <InsetRow className="space-y-1">
-          <label className="text-[12px] font-medium text-apple-secondary">
-            หมวดหมู่คลิป (YouTube Category — จับคู่กลุ่มผู้ชมเริ่มต้น)
-          </label>
-          <select
-            value={meta.categoryId || '22'}
-            onChange={(e) => onChange({ categoryId: e.target.value })}
-            className="apple-input"
-          >
-            <option value="27">
-              27 · การศึกษา &amp; ความรู้ (Education — แนะนำสายเกร็ดความรู้/ประวัติศาสตร์)
-            </option>
-            <option value="24">
-              24 · บันเทิง &amp; เรื่องเล่า (Entertainment)
-            </option>
-            <option value="28">
-              28 · วิทยาศาสตร์ &amp; เทคโนโลยี (Science &amp; Tech)
-            </option>
-            <option value="22">22 · ผู้คน &amp; บล็อก (People &amp; Blogs)</option>
-            <option value="1">1 · ภาพยนตร์ &amp; แอนิเมชัน (Film &amp; Animation)</option>
-            <option value="25">25 · ข่าว &amp; การเมือง (News &amp; Politics)</option>
-          </select>
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">
-            แจ้งเตือนผู้ติดตาม (Notify Subscribers)
-          </span>
-          <AppleSwitch
-            checked={meta.notifySubscribers}
-            onChange={(v) => onChange({ notifySubscribers: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">
-            คลิปนี้สร้างมาเพื่อเด็ก (Made for Kids)
-          </span>
-          <AppleSwitch
-            checked={meta.madeForKids}
-            onChange={(v) => onChange({ madeForKids: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between gap-3">
-          <div>
-            <span className="text-[13px] text-apple-label">
-              เนื้อหาสร้าง/ดัดแปลงด้วย AI (Synthetic Media)
-            </span>
-            <p className="text-[11px] text-apple-tertiary">
-              เปิดเฉพาะภาพ/บุคคลจำลองสมจริง (แอนิเมชัน 2D/Stickman ยกเว้นไม่ต้องเปิด)
-            </p>
+    <InsetGroup title={FORMAT_LABELS[format]}>
+      <InsetRow className="space-y-2">
+        <LimitBar
+          label="ชื่อคลิป"
+          current={meta.title.length}
+          max={100}
+          recommendedMax={format === 'YOUTUBE_SHORTS' ? 55 : 72}
+        />
+        <input
+          value={meta.title}
+          onChange={(e) => onChange({ title: e.target.value })}
+          className="apple-input"
+        />
+      </InsetRow>
+      <InsetRow className="space-y-2">
+        <LimitBar label="คำอธิบาย" current={descBytes} max={5000} />
+        <textarea
+          rows={5}
+          value={meta.description}
+          onChange={(e) => onChange({ description: e.target.value })}
+          className="apple-input"
+        />
+      </InsetRow>
+      <InsetRow>
+        <details>
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-apple-blue hover:underline">
+            ตัวเลือกเพิ่มเติม
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="space-y-1.5">
+              <LimitBar label="Tags (คั่นด้วย ,)" current={tagsLen} max={500} />
+              <input
+                value={(meta.tags ?? []).join(', ')}
+                onChange={(e) =>
+                  onChange({
+                    tags: e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  })
+                }
+                className="apple-input"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[12px] font-medium text-apple-secondary">
+                หมวดหมู่
+              </label>
+              <select
+                value={meta.categoryId || '22'}
+                onChange={(e) => onChange({ categoryId: e.target.value })}
+                className="apple-input"
+              >
+                <option value="27">การศึกษา &amp; ความรู้</option>
+                <option value="24">บันเทิง &amp; เรื่องเล่า</option>
+                <option value="28">วิทยาศาสตร์ &amp; เทคโนโลยี</option>
+                <option value="22">ผู้คน &amp; บล็อก</option>
+                <option value="1">ภาพยนตร์ &amp; แอนิเมชัน</option>
+                <option value="25">ข่าว &amp; การเมือง</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                แจ้งเตือนผู้ติดตาม
+              </span>
+              <AppleSwitch
+                checked={meta.notifySubscribers}
+                onChange={(v) => onChange({ notifySubscribers: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                สร้างมาเพื่อเด็ก
+              </span>
+              <AppleSwitch
+                checked={meta.madeForKids}
+                onChange={(v) => onChange({ madeForKids: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                ติดป้ายเนื้อหา AI
+              </span>
+              <AppleSwitch
+                checked={Boolean(meta.containsSyntheticMedia)}
+                onChange={(v) => onChange({ containsSyntheticMedia: v })}
+              />
+            </div>
           </div>
-          <AppleSwitch
-            checked={Boolean(meta.containsSyntheticMedia)}
-            onChange={(v) => onChange({ containsSyntheticMedia: v })}
-          />
-        </InsetRow>
-      </InsetGroup>
-    </div>
+        </details>
+      </InsetRow>
+    </InsetGroup>
   );
 }
 
@@ -1789,121 +1702,124 @@ function TikTokEditor({
   onChange: (patch: Partial<TikTokMetadata>) => void;
 }) {
   return (
-    <div className="space-y-4">
-      <InsetGroup title="TikTok แคปชั่น">
-        <InsetRow className="space-y-2">
-          <LimitBar
-            label="แคปชั่น & Hashtags (บรรทัดแรก ≤80 ตัวก่อน '...เพิ่มเติม')"
-            current={meta.caption.length}
-            max={2200}
-            recommendedMax={300}
-            unit="ตัวอักษร"
-          />
-          <textarea
-            rows={4}
-            value={meta.caption}
-            onChange={(e) => onChange({ caption: e.target.value })}
-            className="apple-input"
-          />
-        </InsetRow>
-      </InsetGroup>
-
-      <InsetGroup title="การตั้งค่าตามข้อกำหนด TikTok Audit UX">
-        <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-[11.5px] font-medium text-apple-secondary">
-              Privacy Level
-            </label>
-            <select
-              value={meta.privacyLevel}
-              onChange={(e) =>
-                onChange({
-                  privacyLevel: e.target.value as TikTokMetadata['privacyLevel'],
-                })
-              }
-              className="apple-input"
-            >
-              {privacyOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+    <InsetGroup title="TikTok">
+      <InsetRow className="space-y-2">
+        <LimitBar
+          label="แคปชั่น"
+          current={meta.caption.length}
+          max={2200}
+          recommendedMax={300}
+        />
+        <textarea
+          rows={5}
+          value={meta.caption}
+          onChange={(e) => onChange({ caption: e.target.value })}
+          className="apple-input"
+        />
+      </InsetRow>
+      <InsetRow>
+        <details>
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-apple-blue hover:underline">
+            ตัวเลือกเพิ่มเติม
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-[11.5px] font-medium text-apple-secondary">
+                  ความเป็นส่วนตัว
+                </label>
+                <select
+                  value={meta.privacyLevel}
+                  onChange={(e) =>
+                    onChange({
+                      privacyLevel: e.target
+                        .value as TikTokMetadata['privacyLevel'],
+                    })
+                  }
+                  className="apple-input"
+                >
+                  {privacyOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {TIKTOK_PRIVACY_LABELS[opt] ?? opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11.5px] font-medium text-apple-secondary">
+                  เวลาหน้าปก (ms)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={meta.coverTimestampMs}
+                  onChange={(e) =>
+                    onChange({ coverTimestampMs: Number(e.target.value) || 0 })
+                  }
+                  className="apple-input tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                อนุญาตคอมเมนต์
+              </span>
+              <AppleSwitch
+                disabled={creatorInfo?.commentDisabled}
+                checked={meta.allowComment}
+                onChange={(v) => onChange({ allowComment: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">อนุญาต Duet</span>
+              <AppleSwitch
+                disabled={creatorInfo?.duetDisabled}
+                checked={meta.allowDuet}
+                onChange={(v) => onChange({ allowDuet: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                อนุญาต Stitch
+              </span>
+              <AppleSwitch
+                disabled={creatorInfo?.stitchDisabled}
+                checked={meta.allowStitch}
+                onChange={(v) => onChange({ allowStitch: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                โปรโมตแบรนด์ตัวเอง
+              </span>
+              <AppleSwitch
+                checked={meta.brandOrganicToggle}
+                onChange={(v) => onChange({ brandOrganicToggle: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                คอนเทนต์สปอนเซอร์
+              </span>
+              <AppleSwitch
+                checked={meta.brandContentToggle}
+                onChange={(v) => onChange({ brandContentToggle: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                ติดป้ายเนื้อหา AI
+              </span>
+              <AppleSwitch
+                checked={meta.isAigc}
+                onChange={(v) => onChange({ isAigc: v })}
+              />
+            </div>
           </div>
-          <div className="space-y-1">
-            <label className="text-[11.5px] font-medium text-apple-secondary">
-              Cover Timestamp (ms)
-            </label>
-            <input
-              type="number"
-              min={0}
-              step={500}
-              value={meta.coverTimestampMs}
-              onChange={(e) =>
-                onChange({ coverTimestampMs: Number(e.target.value) || 0 })
-              }
-              className="apple-input tabular-nums"
-            />
-          </div>
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">Allow Comment</span>
-          <AppleSwitch
-            disabled={creatorInfo?.commentDisabled}
-            checked={meta.allowComment}
-            onChange={(v) => onChange({ allowComment: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">Allow Duet</span>
-          <AppleSwitch
-            disabled={creatorInfo?.duetDisabled}
-            checked={meta.allowDuet}
-            onChange={(v) => onChange({ allowDuet: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">Allow Stitch</span>
-          <AppleSwitch
-            disabled={creatorInfo?.stitchDisabled}
-            checked={meta.allowStitch}
-            onChange={(v) => onChange({ allowStitch: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">
-            โปรโมตแบรนด์ตัวเอง (Your Brand)
-          </span>
-          <AppleSwitch
-            checked={meta.brandOrganicToggle}
-            onChange={(v) => onChange({ brandOrganicToggle: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between">
-          <span className="text-[13px] text-apple-label">
-            คอนเทนต์สปอนเซอร์ (Branded Content)
-          </span>
-          <AppleSwitch
-            checked={meta.brandContentToggle}
-            onChange={(v) => onChange({ brandContentToggle: v })}
-          />
-        </InsetRow>
-        <InsetRow className="flex items-center justify-between gap-3">
-          <div>
-            <span className="text-[13px] text-apple-label">
-              สร้างด้วย AI (AIGC)
-            </span>
-            <p className="text-[11px] text-apple-tertiary">
-              เปิดเฉพาะภาพ/บุคคลจำลองสมจริง (แอนิเมชัน 2D/Stickman ยกเว้นไม่ต้องเปิด)
-            </p>
-          </div>
-          <AppleSwitch
-            checked={meta.isAigc}
-            onChange={(v) => onChange({ isAigc: v })}
-          />
-        </InsetRow>
-      </InsetGroup>
-    </div>
+        </details>
+      </InsetRow>
+    </InsetGroup>
   );
 }
 
@@ -1915,7 +1831,6 @@ function InstagramEditor({
   onChange: (patch: Partial<InstagramReelsMetadata>) => void;
 }) {
   const hashCount = extractHashtags(meta.caption).length;
-  const mentionCount = extractMentions(meta.caption).length;
 
   return (
     <InsetGroup title="Instagram Reels">
@@ -1929,7 +1844,7 @@ function InstagramEditor({
                 : 'text-apple-tertiary'
             }`}
           >
-            {meta.caption.length}/2,200 (แนะนำ ≤260 · บรรทัดแรก ≤85) • #{hashCount}/5 แนะนำ (สูงสุด 30) • @{mentionCount}/20
+            {meta.caption.length}/2,200 • #{hashCount}
           </span>
         </div>
         <textarea
@@ -1939,41 +1854,47 @@ function InstagramEditor({
           className="apple-input"
         />
       </InsetRow>
-      <InsetRow className="flex items-center justify-between">
-        <span className="text-[13px] text-apple-label">
-          แชร์ขึ้นหน้า Profile Feed ด้วย
-        </span>
-        <AppleSwitch
-          checked={meta.shareToFeed}
-          onChange={(v) => onChange({ shareToFeed: v })}
-        />
-      </InsetRow>
-      <InsetRow className="flex items-center justify-between gap-3">
-        <div>
-          <span className="text-[13px] text-apple-label">
-            สร้างด้วย AI (AI Info / is_ai_generated)
-          </span>
-          <p className="text-[11px] text-apple-tertiary">
-            เปิดเฉพาะภาพ/บุคคลจำลองสมจริง (แอนิเมชัน 2D/Stickman ยกเว้นไม่ต้องเปิด)
-          </p>
-        </div>
-        <AppleSwitch
-          checked={Boolean(meta.isAiGenerated)}
-          onChange={(v) => onChange({ isAiGenerated: v })}
-        />
-      </InsetRow>
-      <InsetRow className="flex items-center justify-between">
-        <span className="text-[13px] text-apple-label">Cover Offset (ms)</span>
-        <input
-          type="number"
-          min={0}
-          step={500}
-          value={meta.thumbOffsetMs}
-          onChange={(e) =>
-            onChange({ thumbOffsetMs: Number(e.target.value) || 0 })
-          }
-          className="apple-input w-28 tabular-nums"
-        />
+      <InsetRow>
+        <details>
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-apple-blue hover:underline">
+            ตัวเลือกเพิ่มเติม
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                แชร์ขึ้นหน้าโปรไฟล์
+              </span>
+              <AppleSwitch
+                checked={meta.shareToFeed}
+                onChange={(v) => onChange({ shareToFeed: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                ติดป้ายเนื้อหา AI
+              </span>
+              <AppleSwitch
+                checked={Boolean(meta.isAiGenerated)}
+                onChange={(v) => onChange({ isAiGenerated: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-apple-label">
+                เวลาหน้าปก (ms)
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={500}
+                value={meta.thumbOffsetMs}
+                onChange={(e) =>
+                  onChange({ thumbOffsetMs: Number(e.target.value) || 0 })
+                }
+                className="apple-input w-28 tabular-nums"
+              />
+            </div>
+          </div>
+        </details>
       </InsetRow>
     </InsetGroup>
   );
@@ -1997,7 +1918,6 @@ function FacebookEditor({
           current={meta.title.length}
           max={255}
           recommendedMax={format === 'FACEBOOK_REELS' ? 48 : 75}
-          unit="ตัวอักษร"
         />
         <input
           value={meta.title}
@@ -2007,11 +1927,10 @@ function FacebookEditor({
       </InsetRow>
       <InsetRow className="space-y-2">
         <LimitBar
-          label="คำอธิบาย (ห้ามซ้ำหัวข้อ · เปิดด้วยคำถามชวนคุย)"
+          label="คำอธิบาย"
           current={meta.description.length}
           max={maxDesc}
           recommendedMax={format === 'FACEBOOK_REELS' ? 240 : undefined}
-          unit="ตัวอักษร"
         />
         <textarea
           rows={5}
@@ -2020,19 +1939,21 @@ function FacebookEditor({
           className="apple-input"
         />
       </InsetRow>
-      <InsetRow className="flex items-center justify-between gap-3">
-        <div>
-          <span className="text-[13px] text-apple-label">
-            สร้างด้วย AI (AI Info / is_ai_generated)
-          </span>
-          <p className="text-[11px] text-apple-tertiary">
-            เปิดเฉพาะภาพ/บุคคลจำลองสมจริง (แอนิเมชัน 2D/Stickman ยกเว้นไม่ต้องเปิด)
-          </p>
-        </div>
-        <AppleSwitch
-          checked={Boolean(meta.isAiGenerated)}
-          onChange={(v) => onChange({ isAiGenerated: v })}
-        />
+      <InsetRow>
+        <details>
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-apple-blue hover:underline">
+            ตัวเลือกเพิ่มเติม
+          </summary>
+          <div className="mt-3 flex items-center justify-between">
+            <span className="text-[13px] text-apple-label">
+              ติดป้ายเนื้อหา AI
+            </span>
+            <AppleSwitch
+              checked={Boolean(meta.isAiGenerated)}
+              onChange={(v) => onChange({ isAiGenerated: v })}
+            />
+          </div>
+        </details>
       </InsetRow>
     </InsetGroup>
   );

@@ -50,6 +50,14 @@ export function ConnectAccountModal({
   const isMeta = account.platform === 'FACEBOOK' || account.platform === 'INSTAGRAM';
 
   useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !busy) onClose();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+
+  useEffect(() => {
     let active = true;
     api
       .getSettings()
@@ -427,19 +435,9 @@ export function ConnectAccountModal({
                   )}
 
                   {account.platform === 'YOUTUBE' && (
-                    <div
-                      className="rounded-xl px-3 py-2 text-[11.5px] leading-relaxed text-apple-secondary"
-                      style={{
-                        backgroundColor: 'var(--bg-grouped)',
-                        border: '1px solid var(--separator)',
-                      }}
-                    >
-                      <strong className="text-apple-label">หมายเหตุ YouTube OAuth:</strong>{' '}
-                      Access Token ของ Google มีอายุ 1 ชม. หากใส่เฉพาะ Access Token ควรใส่{' '}
-                      <code>Refresh Token</code> (หรือแนะนำใช้แท็บ <strong>OAuth</strong>)
-                      และใน Google Cloud Console ให้ตั้ง Publishing status เป็น{' '}
-                      <strong>In production</strong> เพื่อไม่ให้ Refresh Token หมดอายุทุก 7 วัน
-                    </div>
+                    <p className="text-[11px] text-apple-secondary">
+                      ตั้ง Google App เป็น <strong>In production</strong> เพื่อไม่ให้ Token หมดอายุทุก 7 วัน
+                    </p>
                   )}
 
                   {isMeta && (
@@ -555,18 +553,9 @@ export function ConnectAccountModal({
             </div>
 
             {account.platform === 'YOUTUBE' && (
-              <div
-                className="rounded-xl px-3 py-2 text-[11.5px] leading-relaxed text-apple-secondary"
-                style={{
-                  backgroundColor: 'var(--bg-grouped)',
-                  border: '1px solid var(--separator)',
-                }}
-              >
-                <strong className="text-apple-label">ป้องกัน Token หลุดทุก 7 วัน:</strong>{' '}
-                ไปที่ Google Cloud Console → <strong>Google Auth platform</strong> →{' '}
-                <strong>Audience</strong> แล้วกด <strong>Publish App</strong> (ให้สถานะเป็น{' '}
-                <strong>In production</strong> แทน Testing) จากนั้นกดเชื่อมต่อใหม่อีกครั้ง
-              </div>
+              <p className="text-[11px] text-apple-secondary">
+                ตั้ง Google App เป็น <strong>In production</strong> เพื่อไม่ให้ Token หมดอายุทุก 7 วัน
+              </p>
             )}
 
             <div className="flex justify-end gap-2 pt-1">

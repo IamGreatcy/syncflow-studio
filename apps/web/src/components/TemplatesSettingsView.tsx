@@ -50,7 +50,7 @@ export function TemplatesSettingsView({
       await onSettingsUpdated();
       onNotify?.(
         'success',
-        `ซิงก์ฐานข้อมูลสำเร็จ (${res.imported.channels} ช่อง, ${res.imported.accounts} บัญชี, ${res.imported.rules} ตารางเวลา)`
+        `กู้คืนข้อมูลแล้ว (${res.imported.channels} ช่อง, ${res.imported.accounts} บัญชี)`
       );
     } catch (err) {
       onNotify?.('error', err instanceof Error ? err.message : String(err));
@@ -63,10 +63,7 @@ export function TemplatesSettingsView({
     setRestartingCloud(true);
     try {
       await api.restartCloudServer();
-      onNotify?.(
-        'success',
-        'สั่งรีสตาร์ทและดึงเวอร์ชันล่าสุดบน Cloud แล้ว (รอประมาณ 15-20 วินาที)'
-      );
+      onNotify?.('success', 'กำลังรีสตาร์ทระบบ (รอประมาณ 15 วินาที)');
       setTimeout(() => {
         setRestartingCloud(false);
         void onSettingsUpdated();
@@ -126,10 +123,7 @@ export function TemplatesSettingsView({
         defaultTags: activeTemplate.defaultTags,
         defaultCta: activeTemplate.defaultCta,
       });
-      onNotify?.(
-        'success',
-        `บันทึกเทมเพลต ${FORMAT_LABELS[selectedFmt]} เรียบร้อย`
-      );
+      onNotify?.('success', `บันทึกเทมเพลต ${FORMAT_LABELS[selectedFmt]} แล้ว`);
     } catch (err) {
       onNotify?.('error', err instanceof Error ? err.message : String(err));
     }
@@ -163,7 +157,7 @@ export function TemplatesSettingsView({
       setR2SecretAccessKey('');
       setUnifiedApiKey('');
       await onSettingsUpdated();
-      onNotify?.('success', 'บันทึกการตั้งค่าระบบเรียบร้อย');
+      onNotify?.('success', 'บันทึกการตั้งค่าแล้ว');
     } catch (err) {
       onNotify?.('error', err instanceof Error ? err.message : String(err));
     }
@@ -172,22 +166,15 @@ export function TemplatesSettingsView({
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="apple-title text-[22px] text-apple-label">
-            เทมเพลต & การตั้งค่า
-          </h2>
-          <p className="text-[12.5px] text-apple-secondary">
-            กำหนดรูปแบบคำอธิบายประจำช่อง และเชื่อมต่อ AI / Cloudflare R2 / Webhook
-          </p>
-        </div>
+        <h2 className="apple-title text-[22px] text-apple-label">ตั้งค่า</h2>
 
         <SegmentedControl
           size="sm"
           value={subTab}
           onChange={setSubTab}
           options={[
-            { value: 'templates', label: 'เทมเพลตคำอธิบาย' },
-            { value: 'preferences', label: 'AI, Storage & แจ้งเตือน' },
+            { value: 'templates', label: 'เทมเพลต' },
+            { value: 'preferences', label: 'ทั่วไป' },
           ]}
         />
       </div>
@@ -204,11 +191,13 @@ export function TemplatesSettingsView({
             }))}
           />
 
-          <InsetGroup title={`เทมเพลต ${FORMAT_LABELS[selectedFmt]} — ${channel.name}`}>
+          <InsetGroup
+            title={`${FORMAT_LABELS[selectedFmt]} — ${channel.name}`}
+          >
             <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  Title Prefix (คำนำหน้าชื่อ)
+                  คำนำหน้าชื่อ
                 </label>
                 <input
                   value={activeTemplate.titlePrefix}
@@ -221,7 +210,7 @@ export function TemplatesSettingsView({
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  Title Suffix (คำต่อท้ายชื่อ)
+                  คำต่อท้ายชื่อ
                 </label>
                 <input
                   value={activeTemplate.titleSuffix}
@@ -235,7 +224,7 @@ export function TemplatesSettingsView({
             </InsetRow>
             <InsetRow className="space-y-1.5">
               <label className="text-[12px] font-medium text-apple-secondary">
-                ส่วนหัวคำอธิบาย (Header)
+                ข้อความต้นคำอธิบาย
               </label>
               <textarea
                 rows={2}
@@ -248,7 +237,7 @@ export function TemplatesSettingsView({
             </InsetRow>
             <InsetRow className="space-y-1.5">
               <label className="text-[12px] font-medium text-apple-secondary">
-                ส่วนท้ายคำอธิบาย / ลิงก์ติดต่องาน (Footer)
+                ข้อความท้ายคำอธิบาย
               </label>
               <textarea
                 rows={3}
@@ -261,7 +250,7 @@ export function TemplatesSettingsView({
             </InsetRow>
             <InsetRow className="space-y-1.5">
               <label className="text-[12px] font-medium text-apple-secondary">
-                Default Call to Action
+                ข้อความชวนติดตาม (CTA)
               </label>
               <input
                 value={activeTemplate.defaultCta}
@@ -274,7 +263,7 @@ export function TemplatesSettingsView({
             <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  Default Hashtags (เว้นวรรค)
+                  แฮชแท็กประจำช่อง
                 </label>
                 <input
                   value={activeTemplate.defaultHashtags.join(' ')}
@@ -291,7 +280,7 @@ export function TemplatesSettingsView({
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  Default Tags (คั่นด้วย ,)
+                  แท็กประจำช่อง
                 </label>
                 <input
                   value={activeTemplate.defaultTags.join(', ')}
@@ -316,7 +305,7 @@ export function TemplatesSettingsView({
               className="apple-btn-primary"
             >
               <Save className="h-4 w-4" />
-              บันทึกเทมเพลตนี้
+              บันทึกเทมเพลต
             </button>
           </div>
         </div>
@@ -324,37 +313,38 @@ export function TemplatesSettingsView({
 
       {subTab === 'preferences' && settings && (
         <form onSubmit={(e) => void saveSettings(e)} className="space-y-5">
-          <InsetGroup title="AI Metadata Generator (เข้ารหัส AES-256-GCM)">
+          <InsetGroup title="AI สร้างแคปชั่น">
             <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  ผู้ให้บริการ AI
+                  ผู้ให้บริการ
                 </label>
                 <select
                   value={settings.aiProvider}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      aiProvider: e.target.value as AppSettingsPublic['aiProvider'],
+                      aiProvider: e.target
+                        .value as AppSettingsPublic['aiProvider'],
                     })
                   }
                   className="apple-input"
                 >
-                  <option value="NONE">Smart Rule Engine (ออฟไลน์ 100%)</option>
-                  <option value="GEMINI">Google Gemini API</option>
-                  <option value="OPENAI">OpenAI / Compatible API</option>
+                  <option value="NONE">อัตโนมัติ (ไม่ใช้ AI)</option>
+                  <option value="GEMINI">Google Gemini</option>
+                  <option value="OPENAI">OpenAI</option>
                 </select>
               </div>
               <div className="space-y-1">
                 <label className="text-[12px] font-medium text-apple-secondary">
-                  Model
+                  โมเดล
                 </label>
                 <input
                   value={settings.aiModel}
                   onChange={(e) =>
                     setSettings({ ...settings, aiModel: e.target.value })
                   }
-                  placeholder="เช่น gemini-3.8-flash"
+                  placeholder="gemini-2.5-flash"
                   className="apple-input"
                 />
               </div>
@@ -367,72 +357,17 @@ export function TemplatesSettingsView({
                 type="password"
                 value={aiApiKey}
                 onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder={
-                  settings.hasAiApiKey
-                    ? '•••••••• (มีคีย์บันทึกไว้แล้ว — พิมพ์ใหม่เพื่อเปลี่ยน)'
-                    : 'ใส่ Gemini หรือ OpenAI API Key'
-                }
+                placeholder={settings.hasAiApiKey ? '••••••••' : 'ใส่ API Key'}
                 className="apple-input"
               />
             </InsetRow>
           </InsetGroup>
 
-          <InsetGroup title="Cloudflare R2 Storage (Optional — Egress \$0)">
-            <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                value={settings.r2AccountId}
-                onChange={(e) =>
-                  setSettings({ ...settings, r2AccountId: e.target.value })
-                }
-                placeholder="R2 Account ID"
-                className="apple-input"
-              />
-              <input
-                value={settings.r2BucketName}
-                onChange={(e) =>
-                  setSettings({ ...settings, r2BucketName: e.target.value })
-                }
-                placeholder="Bucket Name"
-                className="apple-input"
-              />
-            </InsetRow>
-            <InsetRow>
-              <input
-                value={settings.r2PublicBaseUrl}
-                onChange={(e) =>
-                  setSettings({ ...settings, r2PublicBaseUrl: e.target.value })
-                }
-                placeholder="Public URL (เช่น https://media.yourdomain.com)"
-                className="apple-input"
-              />
-            </InsetRow>
-            <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                type="password"
-                value={r2AccessKeyId}
-                onChange={(e) => setR2AccessKeyId(e.target.value)}
-                placeholder={
-                  settings.hasR2Config ? 'Access Key (ตั้งไว้แล้ว)' : 'Access Key ID'
-                }
-                className="apple-input"
-              />
-              <input
-                type="password"
-                value={r2SecretAccessKey}
-                onChange={(e) => setR2SecretAccessKey(e.target.value)}
-                placeholder={
-                  settings.hasR2Config ? 'Secret Key (ตั้งไว้แล้ว)' : 'Secret Access Key'
-                }
-                className="apple-input"
-              />
-            </InsetRow>
-          </InsetGroup>
-
-          <InsetGroup title="SyncCut Studio Integration">
+          <InsetGroup title="เชื่อมต่อ SyncCut">
             <InsetRow className="space-y-1.5">
               <div className="flex items-center justify-between text-[12px]">
                 <span className="font-medium text-apple-secondary">
-                  โฟลเดอร์ข้อมูล SyncCut (.studio-data)
+                  โฟลเดอร์ข้อมูล SyncCut
                 </span>
                 <span
                   className="font-semibold"
@@ -442,7 +377,7 @@ export function TemplatesSettingsView({
                       : 'var(--apple-orange)',
                   }}
                 >
-                  {settings.synccutConnected ? 'เชื่อมต่อแล้ว ✓' : 'ไม่พบไฟล์'}
+                  {settings.synccutConnected ? 'เชื่อมต่อแล้ว' : 'ไม่พบไฟล์'}
                 </span>
               </div>
               <input
@@ -456,118 +391,158 @@ export function TemplatesSettingsView({
             </InsetRow>
           </InsetGroup>
 
-          <InsetGroup title="Unified API & Webhook แจ้งเตือน">
-            <InsetRow className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                value={settings.unifiedApiBaseUrl}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    unifiedApiBaseUrl: e.target.value,
-                  })
-                }
-                placeholder="Unified API Base URL"
-                className="apple-input"
-              />
-              <input
-                type="password"
-                value={unifiedApiKey}
-                onChange={(e) => setUnifiedApiKey(e.target.value)}
-                placeholder={
-                  settings.hasUnifiedApiKey ? 'Key (ตั้งไว้แล้ว)' : 'Unified API Key'
-                }
-                className="apple-input"
-              />
-            </InsetRow>
-            <InsetRow>
-              <input
-                value={settings.notificationWebhookUrl}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    notificationWebhookUrl: e.target.value,
-                  })
-                }
-                placeholder="Discord / Slack / Custom Webhook URL เมื่อเกิด Error"
-                className="apple-input"
-              />
-            </InsetRow>
-          </InsetGroup>
+          <details className="apple-card p-4">
+            <summary className="cursor-pointer select-none text-[13px] font-semibold text-apple-label">
+              ตั้งค่าขั้นสูง (Storage, Unified API, Webhook)
+            </summary>
+            <div className="mt-4 space-y-4">
+              <div className="space-y-2">
+                <p className="text-[12px] font-semibold text-apple-secondary">
+                  Cloudflare R2 Storage
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <input
+                    value={settings.r2AccountId}
+                    onChange={(e) =>
+                      setSettings({ ...settings, r2AccountId: e.target.value })
+                    }
+                    placeholder="Account ID"
+                    className="apple-input"
+                  />
+                  <input
+                    value={settings.r2BucketName}
+                    onChange={(e) =>
+                      setSettings({ ...settings, r2BucketName: e.target.value })
+                    }
+                    placeholder="Bucket Name"
+                    className="apple-input"
+                  />
+                </div>
+                <input
+                  value={settings.r2PublicBaseUrl}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      r2PublicBaseUrl: e.target.value,
+                    })
+                  }
+                  placeholder="Public URL"
+                  className="apple-input"
+                />
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <input
+                    type="password"
+                    value={r2AccessKeyId}
+                    onChange={(e) => setR2AccessKeyId(e.target.value)}
+                    placeholder={
+                      settings.hasR2Config ? '••••••••' : 'Access Key ID'
+                    }
+                    className="apple-input"
+                  />
+                  <input
+                    type="password"
+                    value={r2SecretAccessKey}
+                    onChange={(e) => setR2SecretAccessKey(e.target.value)}
+                    placeholder={
+                      settings.hasR2Config ? '••••••••' : 'Secret Access Key'
+                    }
+                    className="apple-input"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--separator)' }}>
+                <p className="text-[12px] font-semibold text-apple-secondary">
+                  Unified API & Webhook
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <input
+                    value={settings.unifiedApiBaseUrl}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        unifiedApiBaseUrl: e.target.value,
+                      })
+                    }
+                    placeholder="Base URL"
+                    className="apple-input"
+                  />
+                  <input
+                    type="password"
+                    value={unifiedApiKey}
+                    onChange={(e) => setUnifiedApiKey(e.target.value)}
+                    placeholder={
+                      settings.hasUnifiedApiKey ? '••••••••' : 'API Key'
+                    }
+                    className="apple-input"
+                  />
+                </div>
+                <input
+                  value={settings.notificationWebhookUrl}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      notificationWebhookUrl: e.target.value,
+                    })
+                  }
+                  placeholder="Webhook URL"
+                  className="apple-input"
+                />
+              </div>
+            </div>
+          </details>
 
           <div className="flex justify-end">
             <button type="submit" className="apple-btn-primary">
               <Save className="h-4 w-4" />
-              บันทึกการตั้งค่าระบบ
+              บันทึกการตั้งค่า
             </button>
           </div>
 
-          <InsetGroup title="☁️ จัดการระบบ Cloud & สำรองข้อมูลในคลิกเดียว">
-            <InsetRow className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-[13px] font-semibold text-apple-label">
-                  สำรอง / กู้คืนฐานข้อมูล (SQLite Snapshot)
-                </p>
-                <p className="text-[11.5px] text-apple-secondary">
-                  ดาวน์โหลดไฟล์ฐานข้อมูลเก็บไว้ หรือเลือกไฟล์ .sqlite เพื่อซิงก์ข้อมูลช่องและ Token ขึ้น Cloud ทันที
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href="/api/admin/export-db"
-                  className="apple-btn-secondary text-[12px]"
-                >
-                  <Download className="h-3.5 w-3.5 text-apple-blue" />
-                  ดาวน์โหลด Backup (.sqlite)
-                </a>
-                <label className="apple-btn-secondary cursor-pointer text-[12px]">
-                  <Upload className="h-3.5 w-3.5 text-apple-blue" />
-                  {restoringDb ? 'กำลังซิงก์...' : 'นำเข้าไฟล์ .sqlite'}
-                  <input
-                    type="file"
-                    accept=".sqlite,.db,application/octet-stream"
-                    className="hidden"
-                    disabled={restoringDb}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleRestoreDbFile(f);
-                    }}
-                  />
-                </label>
-              </div>
-            </InsetRow>
-
-            <InsetRow className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-[13px] font-semibold text-apple-label">
-                  อัปเดต & รีสตาร์ทระบบ Cloud / ล็อกหน้าจอ
-                </p>
-                <p className="text-[11.5px] text-apple-secondary">
-                  สั่งให้เซิร์ฟเวอร์ Cloud ดึงโค้ดรุ่นล่าสุดและรีสตาร์ทตัวเอง หรือออกจากระบบบนอุปกรณ์นี้
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={restartingCloud}
-                  onClick={() => void handleRestartCloud()}
-                  className="apple-btn-secondary text-[12px]"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 text-apple-blue ${
-                      restartingCloud ? 'animate-spin' : ''
-                    }`}
-                  />
-                  {restartingCloud ? 'กำลังรีสตาร์ท Cloud...' : 'อัปเดต & รีสตาร์ท Cloud'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="apple-btn-secondary text-[12px]"
-                >
-                  <LogOut className="h-3.5 w-3.5 text-apple-red" />
-                  ล็อกหน้าจอ
-                </button>
-              </div>
+          <InsetGroup title="ข้อมูลและระบบ">
+            <InsetRow className="flex flex-wrap items-center gap-2">
+              <a
+                href="/api/admin/export-db"
+                className="apple-btn-secondary text-[12px]"
+              >
+                <Download className="h-3.5 w-3.5 text-apple-blue" />
+                สำรองข้อมูล
+              </a>
+              <label className="apple-btn-secondary cursor-pointer text-[12px]">
+                <Upload className="h-3.5 w-3.5 text-apple-blue" />
+                {restoringDb ? 'กำลังกู้คืน...' : 'กู้คืนข้อมูล'}
+                <input
+                  type="file"
+                  accept=".sqlite,.db,application/octet-stream"
+                  className="hidden"
+                  disabled={restoringDb}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleRestoreDbFile(f);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={restartingCloud}
+                onClick={() => void handleRestartCloud()}
+                className="apple-btn-secondary text-[12px]"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-apple-blue ${
+                    restartingCloud ? 'animate-spin' : ''
+                  }`}
+                />
+                {restartingCloud ? 'กำลังรีสตาร์ท...' : 'รีสตาร์ทระบบ'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="apple-btn-secondary text-[12px]"
+              >
+                <LogOut className="h-3.5 w-3.5 text-apple-red" />
+                ล็อกหน้าจอ
+              </button>
             </InsetRow>
           </InsetGroup>
         </form>

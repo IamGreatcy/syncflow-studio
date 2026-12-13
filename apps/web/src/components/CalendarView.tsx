@@ -19,7 +19,6 @@ import {
   JobStatusBadge,
   PlatformDot,
   PlatformPill,
-  StrategyBadge,
   formatLocalDateTimeFromIso,
   formatLocalTimeFromIso,
 } from './PlatformBadge';
@@ -201,9 +200,6 @@ export function CalendarView({
               {cursorDate.getFullYear() + 543}
             </span>
           </h2>
-          <p className="text-[12px] text-apple-secondary">
-            ลากไฟล์วิดีโอมาวางบนวันที่ต้องการ หรือลากการ์ดคลิปเพื่อย้ายวัน (ปรับเวลาตามกฎของวันนั้นอัตโนมัติ)
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -281,6 +277,7 @@ export function CalendarView({
             return (
               <div
                 key={cell.dateStr}
+                onClick={() => onOpenPlanner(cell.dateStr)}
                 onDragOver={(e) => {
                   e.preventDefault();
                   if (dragHoverDate !== cell.dateStr) {
@@ -291,7 +288,7 @@ export function CalendarView({
                   if (dragHoverDate === cell.dateStr) setDragHoverDate(null);
                 }}
                 onDrop={(e) => void handleCellDrop(e, cell.dateStr)}
-                className={`group relative flex flex-col border-b border-r p-2 transition-colors ${
+                className={`group relative flex cursor-pointer flex-col border-b border-r p-2 transition-colors ${
                   viewMode === 'week' ? 'min-h-[380px]' : 'min-h-[134px]'
                 }`}
                 style={{
@@ -326,9 +323,12 @@ export function CalendarView({
 
                   <button
                     type="button"
-                    onClick={() => onOpenPlanner(cell.dateStr)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenPlanner(cell.dateStr);
+                    }}
                     className="rounded-full p-1 text-apple-tertiary opacity-0 transition hover:bg-apple-hover hover:text-apple-blue group-hover:opacity-100"
-                    title={`วางคลิปวันที่ ${cell.dateStr}`}
+                    title={`ลงคลิปวันที่ ${cell.dateStr}`}
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -364,7 +364,10 @@ export function CalendarView({
                             item.id
                           );
                         }}
-                        onClick={() => setSelectedContent(item)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedContent(item);
+                        }}
                         className={`cursor-pointer overflow-hidden rounded-[9px] border bg-apple-card px-2 py-1.5 text-left transition hover:shadow-sm ${
                           busyId === item.id ? 'opacity-45' : ''
                         }`}
@@ -374,16 +377,11 @@ export function CalendarView({
                           borderLeftColor: accentBar,
                         }}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <p className="line-clamp-1 text-[11.5px] font-semibold text-apple-label">
-                            {item.masterBrief.topic ||
-                              item.mediaAsset?.originalFilename ||
-                              'คลิปใหม่'}
-                          </p>
-                          <span className="shrink-0 text-[9.5px] font-medium text-apple-tertiary">
-                            {item.mediaAsset?.clipCategory ?? 'SHORT'}
-                          </span>
-                        </div>
+                        <p className="line-clamp-1 text-[11.5px] font-semibold text-apple-label">
+                          {item.masterBrief.topic ||
+                            item.mediaAsset?.originalFilename ||
+                            'คลิปใหม่'}
+                        </p>
 
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           {(item.jobs ?? []).map((job) => (
@@ -466,7 +464,7 @@ export function CalendarView({
               )}
 
               <InsetGroup
-                title={`คิวเผยแพร่ (${activeSelected.jobs?.length ?? 0} แพลตฟอร์ม)`}
+                title={`แพลตฟอร์ม (${activeSelected.jobs?.length ?? 0})`}
               >
                 {(activeSelected.jobs ?? []).map((job) => (
                   <InsetRow key={job.id} className="space-y-2">
@@ -480,17 +478,14 @@ export function CalendarView({
                       <JobStatusBadge status={job.status} />
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-apple-secondary">
-                      <div className="flex items-center gap-1.5 tabular-nums">
-                        <Clock className="h-3.5 w-3.5 text-apple-tertiary" />
-                        <span>
-                          {formatLocalDateTimeFromIso(
-                            job.scheduledAt,
-                            channel.timezone
-                          )}
-                        </span>
-                      </div>
-                      <StrategyBadge strategy={job.strategy} />
+                    <div className="flex items-center gap-1.5 text-[11.5px] text-apple-secondary tabular-nums">
+                      <Clock className="h-3.5 w-3.5 text-apple-tertiary" />
+                      <span>
+                        {formatLocalDateTimeFromIso(
+                          job.scheduledAt,
+                          channel.timezone
+                        )}
+                      </span>
                     </div>
 
                     <div className="flex items-center justify-between pt-0.5">
@@ -530,10 +525,10 @@ export function CalendarView({
                 ))}
               </InsetGroup>
 
-              <InsetGroup title="เลื่อนวันลงคลิป">
+              <InsetGroup>
                 <InsetRow className="flex items-center justify-between gap-3">
                   <span className="text-[13px] font-medium text-apple-label">
-                    ย้ายไปวันที่ใหม่
+                    วันที่ลงคลิป
                   </span>
                   <input
                     type="date"
@@ -596,10 +591,7 @@ export function CalendarView({
                   </div>
                 </div>
               )}
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-apple-tertiary">
-                  {activeSelected.mediaAsset?.originalFilename}
-                </span>
+              <div className="flex items-center justify-end">
                 <button
                   type="button"
                   disabled={deleting}

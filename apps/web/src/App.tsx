@@ -134,7 +134,7 @@ export function App() {
               brief: res.content.masterBrief,
               metadata: res.content.platformMetadata,
               engineUsed: 'SyncCut Push',
-              startStep: '3',
+              startStep: '2',
             },
           });
           window.history.replaceState({}, '', window.location.pathname);
@@ -196,28 +196,37 @@ export function App() {
     (e) => e.hasVideo
   ).length;
 
+  const hasReauthAccount =
+    activeChannel?.accounts.some((a) => a.status === 'NEEDS_REAUTH') ?? false;
+
   const navItems: Array<{
     id: NavTab;
     label: string;
     icon: typeof CalendarDays;
     badge?: number;
+    alertDot?: boolean;
   }> = [
-    { id: 'calendar', label: 'ปฏิทินลงคลิป', icon: CalendarDays },
+    { id: 'calendar', label: 'ปฏิทิน', icon: CalendarDays },
     {
       id: 'synccut',
-      label: 'นำเข้าจาก SyncCut',
+      label: 'คลังคลิป',
       icon: Clapperboard,
       badge: readySynccutCount,
     },
-    { id: 'schedule', label: 'ตารางเวลาแต่ละแพลตฟอร์ม', icon: Clock },
+    { id: 'schedule', label: 'เวลาลงคลิป', icon: Clock },
     {
       id: 'jobs',
-      label: 'คิวงาน & ประวัติ',
+      label: 'คิวโพสต์',
       icon: Activity,
       badge: activeJobsCount,
     },
-    { id: 'channels', label: 'ช่อง & การเชื่อมต่อ API', icon: Layers },
-    { id: 'settings', label: 'เทมเพลต & ตั้งค่า', icon: Settings },
+    {
+      id: 'channels',
+      label: 'ช่องและบัญชี',
+      icon: Layers,
+      alertDot: hasReauthAccount,
+    },
+    { id: 'settings', label: 'ตั้งค่า', icon: Settings },
   ];
 
   const activeNav = navItems.find((n) => n.id === tab) ?? navItems[0];
@@ -246,9 +255,6 @@ export function App() {
             <h1 className="apple-headline text-[15px] text-apple-label">
               SyncFlow Studio
             </h1>
-            <p className="text-[11px] text-apple-secondary">
-              Hybrid Video Publisher
-            </p>
           </div>
         </div>
 
@@ -317,17 +323,26 @@ export function App() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span>{item.label}</span>
                 </span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
-                      active
-                        ? 'bg-white/25 text-white'
-                        : 'bg-apple-grouped text-apple-secondary'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
+                <span className="flex items-center gap-1.5">
+                  {item.alertDot && (
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: 'var(--apple-red)' }}
+                      title="มีบัญชีที่ต้องเชื่อมต่อใหม่"
+                    />
+                  )}
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                        active
+                          ? 'bg-white/25 text-white'
+                          : 'bg-apple-grouped text-apple-secondary'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -353,36 +368,22 @@ export function App() {
             />
           </div>
 
-          <div className="space-y-1 text-[11px] text-apple-secondary">
-            <div className="flex items-center justify-between">
-              <span>Scheduler Engine</span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{
-                    backgroundColor: healthOk
-                      ? 'var(--apple-green)'
-                      : 'var(--apple-red)',
-                  }}
-                />
-                {healthOk ? 'พร้อมทำงาน' : 'ออฟไลน์'}
-              </span>
+          {(!healthOk || !ffmpegReady) && (
+            <div className="space-y-1 text-[11px]">
+              {!healthOk && (
+                <div className="flex items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 font-medium text-apple-red">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                  ระบบออฟไลน์
+                </div>
+              )}
+              {!ffmpegReady && (
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-2.5 py-1.5 font-medium text-apple-orange">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                  ไม่พบ FFmpeg
+                </div>
+              )}
             </div>
-            <div className="flex items-center justify-between">
-              <span>FFmpeg / FFprobe</span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{
-                    backgroundColor: ffmpegReady
-                      ? 'var(--apple-green)'
-                      : 'var(--apple-orange)',
-                  }}
-                />
-                {ffmpegReady ? 'พร้อมใช้' : 'ไม่พบ'}
-              </span>
-            </div>
-          </div>
+          )}
         </div>
       </aside>
 
@@ -434,10 +435,10 @@ export function App() {
                 })
               }
               className="apple-btn-primary"
-              title="วางคลิปใหม่ (กด N)"
+              title="ลงคลิปใหม่ (กด N)"
             >
               <Plus className="h-4 w-4" />
-              วางคลิปใหม่
+              ลงคลิป
             </button>
           </div>
         </header>
@@ -463,16 +464,13 @@ export function App() {
                   onRescheduleContent={async (contentId, newDateStr) => {
                     await api.rescheduleContent(contentId, newDateStr);
                     await loadChannelWork();
-                    notify(
-                      'success',
-                      `ย้ายคลิปไปวันที่ ${newDateStr} และอัปเดตเวลาใหม่ตามตารางวันนั้นแล้ว`
-                    );
+                    notify('success', `ย้ายไปวันที่ ${newDateStr} แล้ว`);
                   }}
                   onDeleteContent={async (contentId, options) => {
                     try {
                       await api.deleteContent(contentId, options);
                       await loadChannelWork();
-                      notify('success', 'ลบคลิปและคิวงานเรียบร้อย');
+                      notify('success', 'ลบคลิปแล้ว');
                     } catch (err) {
                       notify('error', err instanceof Error ? err.message : String(err));
                       throw err;
@@ -481,7 +479,7 @@ export function App() {
                   onRunJobNow={async (jobId) => {
                     await api.runJobNow(jobId);
                     await loadChannelWork();
-                    notify('success', 'สั่งเผยแพร่คลิปเรียบร้อย');
+                    notify('success', 'สั่งโพสต์แล้ว');
                   }}
                 />
               )}
@@ -505,13 +503,10 @@ export function App() {
                         brief: res.brief,
                         metadata: res.metadata,
                         engineUsed: res.engineUsed,
-                        startStep: '3',
+                        startStep: '2',
                       },
                     });
-                    notify(
-                      'success',
-                      `นำเข้าคลิป & หน้าปกจาก SyncCut และสร้างคำอธิบายทุกแพลตฟอร์มแล้ว`
-                    );
+                    notify('success', 'นำเข้าคลิปและสร้างแคปชั่นแล้ว');
                   }}
                 />
               )}
@@ -571,7 +566,7 @@ export function App() {
           }
           onCreated={async () => {
             await loadChannelWork();
-            notify('success', 'วางคลิปและเริ่มตารางเผยแพร่อัตโนมัติแล้ว');
+            notify('success', 'ตั้งเวลาลงคลิปเรียบร้อย');
           }}
         />
       )}
