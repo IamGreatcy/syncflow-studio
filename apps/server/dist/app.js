@@ -1577,6 +1577,33 @@ export function createApp(params) {
             }),
         });
     });
+    app.post('/api/jobs/clear-history', async (c) => {
+        let rawBody = {};
+        try {
+            const text = await c.req.text();
+            if (text.trim())
+                rawBody = JSON.parse(text);
+        }
+        catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+        }
+        const schema = z.object({
+            channelId: z.string().min(1).optional(),
+            statuses: z
+                .array(z.enum(['PUBLISHED', 'FAILED', 'CANCELLED']))
+                .min(1)
+                .optional(),
+        });
+        const parsed = schema.safeParse(rawBody);
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.flatten() }, 400);
+        }
+        const result = db.clearJobHistory({
+            channelId: parsed.data.channelId,
+            statuses: parsed.data.statuses,
+        });
+        return c.json({ ok: true, ...result });
+    });
     app.get('/api/jobs/:id/logs', (c) => {
         const id = c.req.param('id');
         return c.json({ logs: db.listJobLogs(id) });

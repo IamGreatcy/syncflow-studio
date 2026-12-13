@@ -399,4 +399,130 @@ describe('SyncFlow Full-Stack Optimizations', () => {
       fs.rmSync(env.dir, { recursive: true, force: true });
     }
   });
+
+  it('clears terminal job history via POST /api/jobs/clear-history while preserving active queue and media', async () => {
+    const env = makeEnv();
+    try {
+      const ch = env.db.listChannels()[0]!;
+      const accounts = env.db.listAccounts(ch.id);
+      const yt = accounts.find((a) => a.platform === 'YOUTUBE')!;
+      const tt = accounts.find((a) => a.platform === 'TIKTOK')!;
+      const ig = accounts.find((a) => a.platform === 'INSTAGRAM')!;
+      const a1 = makeDummyAsset(env, ch.id, 'med_clr_1', true);
+      const a2 = makeDummyAsset(env, ch.id, 'med_clr_2', true);
+
+      // Mixed content: 1 PUBLISHED job + 1 QUEUED job (should delete PUBLISHED only and keep content + QUEUED)
+      const mixed = env.db.createContentWithJobs({
+        channelId: ch.id,
+        mediaAssetId: a1.id,
+        targetDate: '2026-12-20',
+        masterBrief: SAMPLE_BRIEF,
+        platformMetadata: {},
+        jobs: [
+          {
+            socialAccountId: yt.id,
+            platform: 'YOUTUBE',
+            format: 'YOUTUBE_SHORTS',
+            strategy: 'NATIVE_PREUPLOAD',
+            scheduledAt: '2026-12-20T10:00:00.000Z',
+            prewarmAt: null,
+            metadataSnapshot: { title: 'Done' },
+          },
+          {
+            socialAccountId: tt.id,
+            platform: 'TIKTOK',
+            format: 'TIKTOK',
+            strategy: 'JIT_PUBLISH',
+            scheduledAt: '2026-12-20T12:00:00.000Z',
+            prewarmAt: '2026-12-20T11:48:00.000Z',
+            metadataSnapshot: { caption: 'Still queued' },
+          },
+        ],
+      });
+      const mixedPubJob = mixed.jobs!.find((j) => j.platform === 'YOUTUBE')!;
+      const mixedQueueJob = mixed.jobs!.find((j) => j.platform === 'TIKTOK')!;
+      env.db.updateJob(mixedPubJob.id, { status: 'PUBLISHED' });
+      env.db.addJobLog(mixedPubJob.id, 'INFO', 'PUBLISHED', 'Done');
+
+      // Pure terminal content: 1 FAILED + 1 CANCELLED (should delete both jobs & empty content_item)
+      const terminal = env.db.createContentWithJobs({
+        channelId: ch.id,
+        mediaAssetId: a2.id,
+        targetDate: '2026-12-21',
+        masterBrief: SAMPLE_BRIEF,
+        platformMetadata: {},
+        jobs: [
+          {
+            socialAccountId: yt.id,
+            platform: 'YOUTUBE',
+            format: 'YOUTUBE_SHORTS',
+            strategy: 'NATIVE_PREUPLOAD',
+            scheduledAt: '2026-12-21T10:00:00.000Z',
+            prewarmAt: null,
+            metadataSnapshot: { title: 'Failed' },
+          },
+          {
+            socialAccountId: ig.id,
+            platform: 'INSTAGRAM',
+            format: 'INSTAGRAM_REELS',
+            strategy: 'JIT_PUBLISH',
+            scheduledAt: '2026-12-21T12:00:00.000Z',
+            prewarmAt: null,
+            metadataSnapshot: { caption: 'Cancelled' },
+          },
+        ],
+      });
+      const failedJob = terminal.jobs!.find((j) => j.platform === 'YOUTUBE')!;
+      const cancelledJob = terminal.jobs!.find(
+        (j) => j.platform === 'INSTAGRAM'
+      )!;
+      env.db.updateJob(failedJob.id, { status: 'FAILED', lastError: 'Err' });
+      env.db.updateJob(cancelledJob.id, { status: 'CANCELLED' });
+
+      // 1. Clear only FAILED first
+      const resFailed = await env.app.request('/api/jobs/clear-history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channelId: ch.id, statuses: ['FAILED'] }),
+      });
+      assert.equal(resFailed.status, 200);
+      const bodyFailed = (await resFailed.json()) as {
+        ok: boolean;
+        deletedJobs: number;
+        deletedContents: number;
+      };
+      assert.equal(bodyFailed.deletedJobs, 1);
+      assert.equal(bodyFailed.deletedContents, 0);
+      assert.equal(env.db.getJob(failedJob.id), null);
+      assert.ok(env.db.getJob(mixedPubJob.id));
+
+      // 2. Clear remaining history (PUBLISHED + FAILED + CANCELLED)
+      const resAll = await env.app.request('/api/jobs/clear-history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channelId: ch.id }),
+      });
+      assert.equal(resAll.status, 200);
+      const bodyAll = (await resAll.json()) as {
+        ok: boolean;
+        deletedJobs: number;
+        deletedContents: number;
+      };
+      assert.equal(bodyAll.deletedJobs, 2); // mixedPubJob + cancelledJob
+      assert.equal(bodyAll.deletedContents, 1); // terminal content item removed
+      assert.equal(env.db.getJob(mixedPubJob.id), null);
+      assert.equal(env.db.getJob(cancelledJob.id), null);
+      assert.equal(env.db.getContent(terminal.id), null);
+
+      // Active queue & mixed content & both media assets must remain intact
+      assert.ok(env.db.getJob(mixedQueueJob.id));
+      assert.ok(env.db.getContent(mixed.id));
+      assert.ok(env.db.getMediaAsset(a1.id));
+      assert.ok(env.db.getMediaAsset(a2.id));
+    } finally {
+      env.storage.close();
+      env.db.close();
+      fs.rmSync(env.dir, { recursive: true, force: true });
+    }
+  });
 });

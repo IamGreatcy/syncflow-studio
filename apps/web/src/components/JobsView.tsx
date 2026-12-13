@@ -149,12 +149,18 @@ export function JobsView({
   const [logs, setLogs] = useState<JobLog[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [tickBusy, setTickBusy] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const [confirmDeleteClipId, setConfirmDeleteClipId] = useState<string | null>(
     null
   );
   const [forceDeleteClipId, setForceDeleteClipId] = useState<string | null>(
     null
   );
+
+  useEffect(() => {
+    setConfirmClearHistory(false);
+  }, [scope, channel.id]);
 
   const nowMs = Date.now();
 
@@ -183,19 +189,46 @@ export function JobsView({
     let queueTotal = 0;
     let published = 0;
     let failed = 0;
+    let cancelled = 0;
 
     for (const j of jobs) {
       if (isQueueJob(j)) queueTotal++;
       if (j.status === 'PUBLISHED') published++;
       if (j.status === 'FAILED') failed++;
+      if (j.status === 'CANCELLED') cancelled++;
     }
     return {
       total: jobs.length,
       queueTotal,
       published,
       failed,
+      cancelled,
+      historyTotal: published + failed + cancelled,
     };
   }, [jobs]);
+
+  const clearTarget: {
+    statuses: Array<'PUBLISHED' | 'FAILED' | 'CANCELLED'>;
+    count: number;
+    label: string;
+  } =
+    scope === 'PUBLISHED'
+      ? {
+          statuses: ['PUBLISHED'],
+          count: counts.published,
+          label: 'เคลียที่โพสต์แล้ว',
+        }
+      : scope === 'FAILED'
+        ? {
+            statuses: ['FAILED'],
+            count: counts.failed,
+            label: 'เคลียที่ล้มเหลว',
+          }
+        : {
+            statuses: ['PUBLISHED', 'FAILED', 'CANCELLED'],
+            count: counts.historyTotal,
+            label: 'เคลียประวัติ',
+          };
 
   const filtered = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -365,46 +398,111 @@ export function JobsView({
     }
   }
 
+  async function handleClearHistory() {
+    setClearingHistory(true);
+    try {
+      const res = await api.clearJobHistory({
+        channelId: channel.id,
+        statuses: clearTarget.statuses,
+      });
+      setConfirmClearHistory(false);
+      setDrawerJobId(null);
+      await onRefresh();
+      onNotify?.('success', `เคลียประวัติแล้ว ${res.deletedJobs} รายการ`);
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setClearingHistory(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="apple-title text-[22px] text-apple-label">คิวโพสต์</h2>
 
-        <button
-          type="button"
-          disabled={tickBusy}
-          onClick={() => {
-            setTickBusy(true);
-            void api
-              .tickScheduler()
-              .then(async (r) => {
-                await onRefresh();
-                onNotify?.(
-                  'success',
-                  r.processed > 0
-                    ? `อัปเดตคิวแล้ว (${r.processed} รายการ)`
-                    : 'คิวงานเป็นปัจจุบันแล้ว'
-                );
-              })
-              .catch((err) => {
-                onNotify?.(
-                  'error',
-                  err instanceof Error ? err.message : String(err)
-                );
-              })
-              .finally(() => setTickBusy(false));
-          }}
-          className="apple-btn-secondary"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-apple-blue ${
-              tickBusy ? 'animate-spin' : ''
-            }`}
-          />
-          รีเฟรช
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {clearTarget.count > 0 && (
+            <button
+              type="button"
+              disabled={clearingHistory}
+              onClick={() => setConfirmClearHistory((v) => !v)}
+              className="apple-btn-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {clearTarget.label}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={tickBusy}
+            onClick={() => {
+              setTickBusy(true);
+              void api
+                .tickScheduler()
+                .then(async (r) => {
+                  await onRefresh();
+                  onNotify?.(
+                    'success',
+                    r.processed > 0
+                      ? `อัปเดตคิวแล้ว (${r.processed} รายการ)`
+                      : 'คิวงานเป็นปัจจุบันแล้ว'
+                  );
+                })
+                .catch((err) => {
+                  onNotify?.(
+                    'error',
+                    err instanceof Error ? err.message : String(err)
+                  );
+                })
+                .finally(() => setTickBusy(false));
+            }}
+            className="apple-btn-secondary"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-apple-blue ${
+                tickBusy ? 'animate-spin' : ''
+              }`}
+            />
+            รีเฟรช
+          </button>
+        </div>
       </div>
+
+      {confirmClearHistory && clearTarget.count > 0 && (
+        <div
+          className="apple-card flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-[12.5px]"
+          style={{
+            borderColor: 'rgba(255, 59, 48, 0.28)',
+            backgroundColor: 'rgba(255, 59, 48, 0.06)',
+          }}
+        >
+          <span className="font-medium text-apple-label">
+            เคลียประวัติคิวโพสต์ {clearTarget.count} รายการ?
+            (ไม่ลบโพสต์จริงและไม่กระทบคิวรอโพสต์)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={clearingHistory}
+              onClick={() => void handleClearHistory()}
+              className="rounded-full bg-red-600 px-3.5 py-1 text-[12px] font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+            >
+              {clearingHistory ? 'กำลังเคลีย...' : 'ยืนยันเคลีย'}
+            </button>
+            <button
+              type="button"
+              disabled={clearingHistory}
+              onClick={() => setConfirmClearHistory(false)}
+              className="apple-btn-secondary py-1 text-[12px]"
+            >
+              ยกเลิก
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Single Unified Filter Bar */}
       <div className="apple-card flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">

@@ -191,6 +191,13 @@ export declare class ClipFlowDb {
     }>): ContentItem | null;
     recomputeContentStatus(contentItemId: string): void;
     deleteContent(id: string): boolean;
+    clearJobHistory(params: {
+        channelId?: string;
+        statuses?: Array<'PUBLISHED' | 'FAILED' | 'CANCELLED'>;
+    }): {
+        deletedJobs: number;
+        deletedContents: number;
+    };
     private mapContent;
     private hydrateContent;
     listJobs(filter?: {

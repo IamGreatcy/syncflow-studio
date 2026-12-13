@@ -502,6 +502,18 @@ export const api = {
   cancelJob: (jobId: string) =>
     req<{ job: PublishJob }>(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
 
+  clearJobHistory: (payload: {
+    channelId?: string;
+    statuses?: Array<'PUBLISHED' | 'FAILED' | 'CANCELLED'>;
+  }) =>
+    req<{ ok: boolean; deletedJobs: number; deletedContents: number }>(
+      '/api/jobs/clear-history',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   tickScheduler: () =>
     req<{ processed: number; results: Array<{ jobId: string; status: string }> }>(
       '/api/scheduler/tick',

@@ -1456,6 +1456,86 @@ export class ClipFlowDb {
     return Number(res.changes) > 0;
   }
 
+  clearJobHistory(params: {
+    channelId?: string;
+    statuses?: Array<'PUBLISHED' | 'FAILED' | 'CANCELLED'>;
+  }): { deletedJobs: number; deletedContents: number } {
+    const allowed = new Set<'PUBLISHED' | 'FAILED' | 'CANCELLED'>([
+      'PUBLISHED',
+      'FAILED',
+      'CANCELLED',
+    ]);
+    const targetStatuses = Array.from(
+      new Set(
+        (params.statuses && params.statuses.length > 0
+          ? params.statuses
+          : (['PUBLISHED', 'FAILED', 'CANCELLED'] as const)
+        ).filter((s) => allowed.has(s))
+      )
+    );
+    if (targetStatuses.length === 0) {
+      return { deletedJobs: 0, deletedContents: 0 };
+    }
+
+    const placeholders = targetStatuses.map(() => '?').join(', ');
+    const whereParts = [`status IN (${placeholders})`];
+    const args: string[] = [...targetStatuses];
+    if (params.channelId) {
+      whereParts.push('channel_id = ?');
+      args.push(params.channelId);
+    }
+    const whereSql = whereParts.join(' AND ');
+
+    this.sqlite.exec('BEGIN IMMEDIATE;');
+    try {
+      const affectedRows = plainList<{ content_item_id: string }>(
+        this.sqlite
+          .prepare(
+            `SELECT DISTINCT content_item_id FROM publish_jobs WHERE ${whereSql}`
+          )
+          .all(...args)
+      );
+      const affectedContentIds = affectedRows.map((r) =>
+        String(r.content_item_id)
+      );
+
+      const delRes = this.sqlite
+        .prepare(`DELETE FROM publish_jobs WHERE ${whereSql}`)
+        .run(...args);
+      const deletedJobs = Number(delRes.changes ?? 0);
+
+      let deletedContents = 0;
+      const countRemainingStmt = this.sqlite.prepare(
+        'SELECT COUNT(*) AS cnt FROM publish_jobs WHERE content_item_id = ?'
+      );
+      const deleteEmptyContentStmt = this.sqlite.prepare(
+        "DELETE FROM content_items WHERE id = ? AND status != 'DRAFT'"
+      );
+
+      for (const contentItemId of affectedContentIds) {
+        const rem = plain<{ cnt: number }>(
+          countRemainingStmt.get(contentItemId)
+        );
+        if (Number(rem?.cnt ?? 0) === 0) {
+          const cDel = deleteEmptyContentStmt.run(contentItemId);
+          deletedContents += Number(cDel.changes ?? 0);
+        } else {
+          this.recomputeContentStatus(contentItemId);
+        }
+      }
+
+      this.sqlite.exec('COMMIT;');
+      return { deletedJobs, deletedContents };
+    } catch (err) {
+      try {
+        this.sqlite.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
   private mapContent(r: Record<string, unknown>): ContentItem {
     return {
       id: String(r.id),
