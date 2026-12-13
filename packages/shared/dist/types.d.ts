@@ -99,6 +99,23 @@ export interface MediaProbeInfo {
     fileSizeBytes: number;
     hasFaststartMoov: boolean | null;
 }
+export interface VideoAnalysisResult {
+    analyzedAt: string;
+    model: string;
+    frameCount: number;
+    hasAudio: boolean;
+    detectedLanguage: 'th' | 'en' | 'bilingual';
+    topic: string;
+    hook: string;
+    summary: string;
+    visualSummary: string;
+    keyPoints: string[];
+    transcriptText: string;
+    tone: ToneStyle;
+    suggestedHashtags: string[];
+    isSyntheticMedia: boolean;
+    visualStyleHint?: string;
+}
 export interface MediaAssetSourceMeta {
     sourceApp?: string;
     episodeId?: string;
@@ -109,6 +126,7 @@ export interface MediaAssetSourceMeta {
     syntheticMedia?: boolean;
     visualStyle?: string;
     brief?: MasterBrief;
+    videoAnalysis?: VideoAnalysisResult;
     subtitlesSrt?: string;
     subtitlesVtt?: string;
 }
@@ -136,6 +154,7 @@ export interface MasterBrief {
     topic: string;
     hook: string;
     summary: string;
+    visualSummary?: string;
     keyPoints: string[];
     cta: string;
     coreHashtags: string[];

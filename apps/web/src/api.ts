@@ -18,6 +18,7 @@ import type {
   SyncCutImportResponse,
   ToneStyle,
   ValidationIssue,
+  VideoAnalysisResult,
 } from '@clipflow/shared';
 
 export interface ChannelWithAccounts extends Channel {
@@ -298,6 +299,18 @@ export const api = {
       warningsByFormat: Record<ContentFormat, ValidationIssue[]>;
     }>(`/api/media/${id}/optimize`, { method: 'POST' }),
 
+  analyzeMedia: (
+    id: string,
+    options?: { force?: boolean; hintLanguage?: 'th' | 'en' | 'bilingual' }
+  ) =>
+    req<{
+      asset: MediaAsset;
+      analysis: VideoAnalysisResult | null;
+    }>(`/api/media/${id}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    }),
+
   generateMetadata: (payload: {
     channelId: string;
     mediaAssetId?: string;
@@ -309,6 +322,8 @@ export const api = {
       engineUsed: string;
       warning?: string;
       issues: ValidationIssue[];
+      resolvedBrief?: MasterBrief;
+      videoAnalysis?: VideoAnalysisResult | null;
     }>('/api/metadata/generate', {
       method: 'POST',
       body: JSON.stringify(payload),

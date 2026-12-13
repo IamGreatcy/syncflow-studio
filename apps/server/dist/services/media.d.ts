@@ -35,4 +35,24 @@ export declare function prependCoverFrameToVideo(params: {
     outputPath: string;
     sizeBytes: number;
 }>;
+export interface VideoAnalysisFrame {
+    timestampSec: number;
+    mimeType: 'image/jpeg';
+    base64: string;
+    isCover?: boolean;
+}
+export interface VideoAnalysisAudio {
+    mimeType: 'audio/mpeg' | 'audio/mp4';
+    base64: string;
+    durationSec: number;
+}
+export declare function extractVideoAnalysisPayload(params: {
+    filePath: string;
+    probe: MediaProbeInfo;
+    coverPath?: string | null;
+    maxAudioSec?: number;
+}): Promise<{
+    frames: VideoAnalysisFrame[];
+    audio: VideoAnalysisAudio | null;
+}>;
 //# sourceMappingURL=media.d.ts.map

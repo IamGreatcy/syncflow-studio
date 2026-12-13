@@ -619,6 +619,19 @@ export class ClipFlowDb {
             .run(customCoverKey, customCoverPublicUrl, id);
         return this.getMediaAsset(id);
     }
+    updateMediaAssetSourceMeta(id, patch) {
+        const cur = this.getMediaAsset(id);
+        if (!cur)
+            return null;
+        const merged = {
+            ...(cur.sourceMeta ?? {}),
+            ...patch,
+        };
+        this.sqlite
+            .prepare(`UPDATE media_assets SET source_meta_json = ? WHERE id = ?`)
+            .run(JSON.stringify(merged), id);
+        return this.getMediaAsset(id);
+    }
     getMediaAsset(id) {
         const row = plain(this.sqlite.prepare('SELECT * FROM media_assets WHERE id = ?').get(id));
         return row ? this.mapMediaAsset(row) : null;

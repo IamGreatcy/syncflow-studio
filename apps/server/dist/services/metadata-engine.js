@@ -892,6 +892,8 @@ Input Master Brief:
         ? `\n- Chapters/Timestamps:\n${params.brief.timestampsText}`
         : ''}${params.brief.coverHeadline
         ? `\n- Cover Artwork Text (Complement this—do NOT duplicate verbatim): ${[params.brief.coverKicker, params.brief.coverHeadline, params.brief.coverSubline].filter(Boolean).join(' | ')}`
+        : ''}${params.brief.visualSummary
+        ? `\n- Observed Visuals in Video:\n${params.brief.visualSummary.slice(0, 1200)}`
         : ''}${params.brief.transcriptText
         ? `\n- Full Video Script / Transcript (context only; remember No-Spoiler rule):\n${params.brief.transcriptText.slice(0, 2500)}`
         : ''}${params.brief.sources?.length

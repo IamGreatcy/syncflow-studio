@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -35,6 +35,7 @@ import {
   type TikTokMetadata,
   type ToneStyle,
   type ValidationIssue,
+  type VideoAnalysisResult,
   type YouTubeMetadata,
 } from '@clipflow/shared';
 import { api, type ChannelWithAccounts, type MediaUploadResponse } from '../api';
@@ -116,8 +117,10 @@ export function ContentPlannerModal({
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
+  const [analyzingVideo, setAnalyzingVideo] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const userEditedTopicRef = useRef(false);
 
   const [targets, setTargets] = useState<TargetDraft[]>([]);
   const [brief, setBrief] = useState<MasterBrief>(
@@ -313,9 +316,89 @@ export function ContentPlannerModal({
     [enabledFormats, platformMeta]
   );
 
+  function applyVideoAnalysisToBrief(
+    analysis: VideoAnalysisResult,
+    forceReplaceTopic = false
+  ) {
+    const canReplaceTopic = forceReplaceTopic || !userEditedTopicRef.current;
+    setBrief((prev) => ({
+      ...prev,
+      topic: canReplaceTopic ? analysis.topic : prev.topic,
+      hook: canReplaceTopic ? analysis.hook : prev.hook,
+      summary:
+        canReplaceTopic || !prev.summary.trim()
+          ? analysis.summary
+          : prev.summary,
+      visualSummary: analysis.visualSummary || prev.visualSummary,
+      transcriptText: analysis.transcriptText || prev.transcriptText,
+      keyPoints:
+        canReplaceTopic || prev.keyPoints.length === 0
+          ? analysis.keyPoints
+          : prev.keyPoints,
+      coreHashtags:
+        canReplaceTopic || prev.coreHashtags.length === 0
+          ? analysis.suggestedHashtags
+          : prev.coreHashtags,
+      language: canReplaceTopic ? analysis.detectedLanguage : prev.language,
+      tone: canReplaceTopic ? analysis.tone : prev.tone,
+      isSyntheticMedia: analysis.isSyntheticMedia,
+    }));
+    if (canReplaceTopic) {
+      setKeyPointsText(analysis.keyPoints.join('\n'));
+      setHashtagsText(analysis.suggestedHashtags.join(' '));
+      if (forceReplaceTopic) {
+        userEditedTopicRef.current = false;
+      }
+    }
+  }
+
+  async function runVideoAnalysis(
+    assetId: string,
+    force = false,
+    fallbackFilename?: string
+  ) {
+    setAnalyzingVideo(true);
+    try {
+      const res = await api.analyzeMedia(assetId, {
+        force,
+        hintLanguage: brief.language,
+      });
+      if (res.asset) {
+        setAsset(res.asset);
+        setExistingMedia((list) =>
+          list.map((m) => (m.id === res.asset.id ? res.asset : m))
+        );
+      }
+      if (res.analysis) {
+        applyVideoAnalysisToBrief(res.analysis, force);
+      } else if (fallbackFilename && !userEditedTopicRef.current) {
+        const cleanTitle = fallbackFilename
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        setBrief((b) =>
+          b.topic ? b : { ...b, topic: cleanTitle, hook: cleanTitle }
+        );
+      }
+    } catch {
+      if (fallbackFilename && !userEditedTopicRef.current) {
+        const cleanTitle = fallbackFilename
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        setBrief((b) =>
+          b.topic ? b : { ...b, topic: cleanTitle, hook: cleanTitle }
+        );
+      }
+    } finally {
+      setAnalyzingVideo(false);
+    }
+  }
+
   async function handleUploadFile(file: File) {
     setErrorMsg(null);
     setUploadPct(0);
+    userEditedTopicRef.current = false;
     try {
       const res: MediaUploadResponse = await api.uploadMediaWithProgress(
         channel.id,
@@ -324,13 +407,8 @@ export function ContentPlannerModal({
       );
       setAsset(res.asset);
       setUploadPct(null);
-      if (!brief.topic) {
-        const cleanTitle = file.name
-          .replace(/\.[^.]+$/, '')
-          .replace(/[_-]+/g, ' ');
-        setBrief((b) => ({ ...b, topic: cleanTitle, hook: cleanTitle }));
-      }
       setExistingMedia((list) => [res.asset, ...list]);
+      void runVideoAnalysis(res.asset.id, false, file.name);
     } catch (err) {
       setUploadPct(null);
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -418,6 +496,14 @@ export function ContentPlannerModal({
         brief: parsedBrief,
       });
       setPlatformMeta((prev) => ({ ...prev, ...res.metadata }));
+      if (res.resolvedBrief) {
+        const nextBrief = userEditedTopicRef.current
+          ? { ...res.resolvedBrief, topic: parsedBrief.topic }
+          : res.resolvedBrief;
+        setBrief(nextBrief);
+        setKeyPointsText((nextBrief.keyPoints ?? []).join('\n'));
+        setHashtagsText((nextBrief.coreHashtags ?? []).join(' '));
+      }
       if (res.warning) {
         setFallbackNotice(res.warning);
       } else if (res.engineUsed === 'DETERMINISTIC') {
@@ -777,7 +863,18 @@ export function ContentPlannerModal({
                             <button
                               key={m.id}
                               type="button"
-                              onClick={() => setAsset(m)}
+                              onClick={() => {
+                                userEditedTopicRef.current = false;
+                                setAsset(m);
+                                if (m.sourceMeta?.videoAnalysis) {
+                                  applyVideoAnalysisToBrief(
+                                    m.sourceMeta.videoAnalysis,
+                                    false
+                                  );
+                                } else {
+                                  void runVideoAnalysis(m.id, false, m.originalFilename);
+                                }
+                              }}
                               className="apple-card flex items-center gap-2.5 p-2 text-left transition hover:border-apple-blue"
                             >
                               {m.customCoverKey ? (
@@ -954,15 +1051,44 @@ export function ContentPlannerModal({
                 {/* Essential Brief (inline in Step 1) */}
                 <InsetGroup title="เนื้อหาคลิป">
                   <InsetRow className="space-y-1.5">
-                    <label className="text-[12px] font-medium text-apple-secondary">
-                      หัวข้อคลิป
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[12px] font-medium text-apple-secondary">
+                        หัวข้อคลิป
+                      </label>
+                      {asset &&
+                        (analyzingVideo ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-apple-blue">
+                            <Sparkles className="h-3 w-3 animate-pulse" />
+                            กำลังวิเคราะห์ภาพและเสียง...
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void runVideoAnalysis(
+                                asset.id,
+                                true,
+                                asset.originalFilename
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-apple-blue hover:underline"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            วิเคราะห์จากคลิป
+                          </button>
+                        ))}
+                    </div>
                     <input
                       value={brief.topic}
-                      onChange={(e) =>
-                        setBrief((b) => ({ ...b, topic: e.target.value }))
+                      onChange={(e) => {
+                        userEditedTopicRef.current = true;
+                        setBrief((b) => ({ ...b, topic: e.target.value }));
+                      }}
+                      placeholder={
+                        analyzingVideo
+                          ? 'กำลังดูภาพและฟังเสียงในคลิป...'
+                          : 'คลิปนี้เกี่ยวกับอะไร?'
                       }
-                      placeholder="คลิปนี้เกี่ยวกับอะไร?"
                       className="apple-input"
                     />
                   </InsetRow>

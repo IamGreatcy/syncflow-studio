@@ -143,6 +143,7 @@ export declare class ClipFlowDb {
         status?: 'READY' | 'OPTIMIZING' | 'OPTIMIZED' | 'ERROR';
     }): MediaAsset;
     updateMediaAssetCover(id: string, customCoverKey: string | null, customCoverPublicUrl?: string | null): MediaAsset | null;
+    updateMediaAssetSourceMeta(id: string, patch: Partial<MediaAssetSourceMeta>): MediaAsset | null;
     getMediaAsset(id: string): MediaAsset | null;
     listMediaAssets(channelId?: string): MediaAsset[];
     countContentsByMediaAsset(mediaAssetId: string): number;

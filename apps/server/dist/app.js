@@ -17,6 +17,7 @@ import { FacebookReelDuplicateError } from './db/database.js';
 import { seedDefaultChannelData } from './db/seed.js';
 import { checkFfmpegAvailability, extractThumbnails, optimizeVideoForPlatforms, probeVideo, } from './services/media.js';
 import { generateMetadataWithAI } from './services/metadata-engine.js';
+import { analyzeVideoContentWithAI, isFilenamePlaceholderTopic, mergeBriefWithVideoAnalysis, } from './services/video-analyzer.js';
 import { getSyncCutCoverPath, importSyncCutEpisode, listSyncCutEpisodes, } from './services/synccut-bridge.js';
 import { hasFacebookReelIntent, isOfficialFacebookReel } from './scheduler/engine.js';
 import { isTransientNetworkError } from './services/net-resilience.js';
@@ -105,6 +106,60 @@ export function createApp(params) {
     const app = new Hono();
     const oauthStates = new Map();
     const pendingMetaSessions = new Map();
+    const inFlightVideoAnalyses = new Map();
+    async function ensureMediaVideoAnalysis(assetInput, settings, options) {
+        const asset = db.getMediaAsset(assetInput.id) ?? assetInput;
+        if (!options?.force && asset.sourceMeta?.videoAnalysis) {
+            return { asset, analysis: asset.sourceMeta.videoAnalysis };
+        }
+        if (!options?.force &&
+            asset.sourceMeta?.sourceApp === 'SyncCut Studio' &&
+            Boolean(asset.sourceMeta?.brief?.transcriptText &&
+                asset.sourceMeta?.brief?.summary)) {
+            return { asset, analysis: null };
+        }
+        if (settings.aiProvider === 'NONE' || !settings.aiApiKey) {
+            return { asset, analysis: null };
+        }
+        const storageKey = asset.optimizedStorageKey || asset.storageKey;
+        const localPath = storage.resolveLocalPath(storageKey);
+        if (!fs.existsSync(localPath)) {
+            try {
+                await storage.ensureLocalFile(storageKey, settings);
+            }
+            catch {
+                return { asset, analysis: null };
+            }
+        }
+        if (!options?.force) {
+            const existing = inFlightVideoAnalyses.get(asset.id);
+            if (existing)
+                return existing;
+        }
+        const work = (async () => {
+            const coverPath = asset.customCoverKey
+                ? await storage.ensureCustomCover(asset.id, settings).catch(() => null)
+                : null;
+            const analysis = await analyzeVideoContentWithAI({
+                filePath: localPath,
+                probe: asset.probe,
+                coverPath,
+                originalFilename: asset.originalFilename,
+                hintLanguage: options?.hintLanguage,
+                settings,
+            });
+            if (!analysis) {
+                return { asset, analysis: null };
+            }
+            const updated = db.updateMediaAssetSourceMeta(asset.id, { videoAnalysis: analysis }) ??
+                asset;
+            return { asset: updated, analysis };
+        })().finally(() => {
+            inFlightVideoAnalyses.delete(asset.id);
+        });
+        inFlightVideoAnalyses.set(asset.id, work);
+        return work;
+    }
     function applyMetaPageToAccounts(params) {
         const account = db.getAccount(params.targetAccountId);
         if (!account)
@@ -1215,6 +1270,35 @@ export function createApp(params) {
         });
     });
     // ---------- Metadata Studio Engine ----------
+    app.post('/api/media/:id/analyze', async (c) => {
+        const id = c.req.param('id');
+        const asset = db.getMediaAsset(id);
+        if (!asset)
+            return c.json({ error: 'Media asset not found' }, 404);
+        let rawBody = {};
+        try {
+            const text = await c.req.text();
+            if (text.trim())
+                rawBody = JSON.parse(text);
+        }
+        catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+        }
+        const schema = z.object({
+            force: z.boolean().optional(),
+            hintLanguage: z.enum(['th', 'en', 'bilingual']).optional(),
+        });
+        const parsed = schema.safeParse(rawBody);
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.flatten() }, 400);
+        }
+        const settings = db.getSettingsFull();
+        const res = await ensureMediaVideoAnalysis(asset, settings, {
+            force: Boolean(parsed.data.force),
+            hintLanguage: parsed.data.hintLanguage,
+        });
+        return c.json(res);
+    });
     app.post('/api/metadata/generate', async (c) => {
         const body = await c.req.json();
         const schema = z.object({
@@ -1225,6 +1309,7 @@ export function createApp(params) {
                 topic: z.string().default(''),
                 hook: z.string().default(''),
                 summary: z.string().default(''),
+                visualSummary: z.string().optional(),
                 keyPoints: z.array(z.string()).default([]),
                 cta: z.string().default(''),
                 coreHashtags: z.array(z.string()).default([]),
@@ -1265,8 +1350,25 @@ export function createApp(params) {
             : null;
         const templates = db.listTemplates(parsed.data.channelId);
         const settings = db.getSettingsFull();
+        let effectiveBrief = parsed.data.brief;
+        let videoAnalysis = asset?.sourceMeta?.videoAnalysis ?? null;
+        if (asset &&
+            (!effectiveBrief.summary?.trim() ||
+                !effectiveBrief.transcriptText?.trim() ||
+                isFilenamePlaceholderTopic(effectiveBrief.topic, asset.originalFilename))) {
+            const analyzed = await ensureMediaVideoAnalysis(asset, settings, {
+                hintLanguage: effectiveBrief.language,
+            });
+            if (analyzed.analysis) {
+                videoAnalysis = analyzed.analysis;
+                effectiveBrief = mergeBriefWithVideoAnalysis(effectiveBrief, analyzed.analysis, asset.originalFilename);
+            }
+        }
+        else if (asset && videoAnalysis && !effectiveBrief.visualSummary) {
+            effectiveBrief = mergeBriefWithVideoAnalysis(effectiveBrief, videoAnalysis, asset.originalFilename);
+        }
         const gen = await generateMetadataWithAI({
-            brief: parsed.data.brief,
+            brief: effectiveBrief,
             formats: parsed.data.formats,
             templates,
             probe: asset?.probe,
@@ -1282,6 +1384,8 @@ export function createApp(params) {
             engineUsed: gen.engineUsed,
             warning: gen.warning,
             issues,
+            resolvedBrief: effectiveBrief,
+            videoAnalysis,
         });
     });
     app.post('/api/metadata/validate', async (c) => {
@@ -2123,7 +2227,7 @@ export function createApp(params) {
             const realisticSynthetic = typeof manifest.requiresRealisticAiDisclosure === 'boolean'
                 ? manifest.requiresRealisticAiDisclosure
                 : requiresRealisticAiDisclosure(manifest.visualStyle, true);
-            const brief = {
+            let brief = {
                 topic: manifest.content?.topic ||
                     manifest.projectTitle ||
                     parsedUpload.originalFilename.replace(/\.[^.]+$/, ''),
@@ -2155,6 +2259,26 @@ export function createApp(params) {
                 isSyntheticMedia: realisticSynthetic,
                 coverTimestampMs: manifest.cover?.timestampMs ?? 0,
             };
+            let videoAnalysis = null;
+            if (!manifest.content?.summary &&
+                !manifest.content?.transcriptText &&
+                settings.aiProvider !== 'NONE' &&
+                settings.aiApiKey) {
+                const localCoverPath = customCoverKey
+                    ? storage.resolveCustomCoverPath(assetId)
+                    : null;
+                videoAnalysis = await analyzeVideoContentWithAI({
+                    filePath: parsedUpload.videoSaved.localPath,
+                    probe,
+                    coverPath: localCoverPath,
+                    originalFilename: parsedUpload.originalFilename,
+                    hintLanguage: brief.language,
+                    settings,
+                });
+                if (videoAnalysis) {
+                    brief = mergeBriefWithVideoAnalysis(brief, videoAnalysis, parsedUpload.originalFilename);
+                }
+            }
             const asset = db.createMediaAsset({
                 id: assetId,
                 channelId: parsedUpload.channelId,
@@ -2175,6 +2299,7 @@ export function createApp(params) {
                     syntheticMedia: realisticSynthetic,
                     coverTimeSec: (manifest.cover?.timestampMs ?? 0) / 1000,
                     brief,
+                    ...(videoAnalysis ? { videoAnalysis } : {}),
                     ...(parsedUpload.subtitlesSrt ? { subtitlesSrt: parsedUpload.subtitlesSrt } : {}),
                     ...(parsedUpload.subtitlesVtt ? { subtitlesVtt: parsedUpload.subtitlesVtt } : {}),
                 },

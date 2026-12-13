@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
@@ -468,6 +469,188 @@ export async function prependCoverFrameToVideo(params) {
     catch (err) {
         fs.rmSync(tmpPath, { force: true });
         throw formatFfmpegError(err, 'Cover attachment');
+    }
+}
+export async function extractVideoAnalysisPayload(params) {
+    const { filePath, probe, coverPath, maxAudioSec = 180 } = params;
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'syncflow-va-'));
+    const durationSec = Math.max(0.5, probe.durationSec || 1);
+    const fractions = durationSec > 45
+        ? [0.04, 0.18, 0.34, 0.5, 0.66, 0.82, 0.94]
+        : [0.05, 0.22, 0.4, 0.58, 0.76, 0.92];
+    try {
+        const frameSlots = new Array(fractions.length).fill(null);
+        let nextIdx = 0;
+        const frameWorker = async () => {
+            while (nextIdx < fractions.length) {
+                const idx = nextIdx++;
+                const seekSec = Math.max(0, Math.min(Math.max(0, durationSec - 0.15), durationSec * fractions[idx]));
+                const outPath = path.join(tmpDir, `frame_${idx}.jpg`);
+                try {
+                    await execFileAsync('ffmpeg', [
+                        '-y',
+                        '-nostdin',
+                        '-hide_banner',
+                        '-loglevel',
+                        'error',
+                        '-threads',
+                        '1',
+                        '-ss',
+                        seekSec.toFixed(2),
+                        '-i',
+                        filePath,
+                        '-frames:v',
+                        '1',
+                        '-vf',
+                        "scale='min(512,iw)':-2",
+                        '-q:v',
+                        '4',
+                        outPath,
+                    ], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+                    const buf = await fs.promises.readFile(outPath);
+                    if (buf.length > 0) {
+                        frameSlots[idx] = {
+                            timestampSec: Math.round(seekSec * 10) / 10,
+                            mimeType: 'image/jpeg',
+                            base64: buf.toString('base64'),
+                        };
+                    }
+                }
+                catch {
+                    // Skip unavailable seek point cleanly
+                }
+            }
+        };
+        const extractCoverPromise = (async () => {
+            if (!coverPath || !fs.existsSync(coverPath))
+                return null;
+            const outCover = path.join(tmpDir, 'cover_512.jpg');
+            try {
+                await execFileAsync('ffmpeg', [
+                    '-y',
+                    '-nostdin',
+                    '-hide_banner',
+                    '-loglevel',
+                    'error',
+                    '-threads',
+                    '1',
+                    '-i',
+                    coverPath,
+                    '-frames:v',
+                    '1',
+                    '-vf',
+                    "scale='min(512,iw)':-2",
+                    '-q:v',
+                    '4',
+                    outCover,
+                ], { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+                const buf = await fs.promises.readFile(outCover);
+                if (buf.length > 0) {
+                    return {
+                        timestampSec: 0,
+                        mimeType: 'image/jpeg',
+                        base64: buf.toString('base64'),
+                        isCover: true,
+                    };
+                }
+            }
+            catch {
+                // Ignore broken cover image
+            }
+            return null;
+        })();
+        const extractAudioPromise = (async () => {
+            if (!probe.audioCodec)
+                return null;
+            const clippedSec = Math.min(durationSec, Math.max(1, maxAudioSec));
+            const mp3Path = path.join(tmpDir, 'audio.mp3');
+            const m4aPath = path.join(tmpDir, 'audio.m4a');
+            const tryExtract = async (outPath, args, mimeType) => {
+                try {
+                    await execFileAsync('ffmpeg', args, {
+                        timeout: 30_000,
+                        maxBuffer: 4 * 1024 * 1024,
+                    });
+                    const stat = await fs.promises.stat(outPath);
+                    if (stat.size > 0 && stat.size <= 4 * 1024 * 1024) {
+                        const buf = await fs.promises.readFile(outPath);
+                        return {
+                            mimeType,
+                            base64: buf.toString('base64'),
+                            durationSec: Math.round(clippedSec * 10) / 10,
+                        };
+                    }
+                }
+                catch {
+                    // Try fallback codec if needed
+                }
+                return null;
+            };
+            const mp3 = await tryExtract(mp3Path, [
+                '-y',
+                '-nostdin',
+                '-hide_banner',
+                '-loglevel',
+                'error',
+                '-threads',
+                '1',
+                '-t',
+                String(clippedSec),
+                '-i',
+                filePath,
+                '-vn',
+                '-ac',
+                '1',
+                '-ar',
+                '16000',
+                '-b:a',
+                '32k',
+                '-f',
+                'mp3',
+                mp3Path,
+            ], 'audio/mpeg');
+            if (mp3)
+                return mp3;
+            return tryExtract(m4aPath, [
+                '-y',
+                '-nostdin',
+                '-hide_banner',
+                '-loglevel',
+                'error',
+                '-threads',
+                '1',
+                '-t',
+                String(clippedSec),
+                '-i',
+                filePath,
+                '-vn',
+                '-ac',
+                '1',
+                '-ar',
+                '16000',
+                '-c:a',
+                'aac',
+                '-b:a',
+                '32k',
+                '-movflags',
+                '+faststart',
+                m4aPath,
+            ], 'audio/mp4');
+        })();
+        const [, , coverFrame, audio] = await Promise.all([
+            frameWorker(),
+            frameWorker(),
+            extractCoverPromise,
+            extractAudioPromise,
+        ]);
+        const extractedFrames = frameSlots.filter((f) => f !== null);
+        const frames = coverFrame
+            ? [coverFrame, ...extractedFrames]
+            : extractedFrames;
+        return { frames, audio };
+    }
+    finally {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => { });
     }
 }
 //# sourceMappingURL=media.js.map
