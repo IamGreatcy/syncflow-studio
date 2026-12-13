@@ -6,29 +6,50 @@ import type { MediaProbeInfo } from '@clipflow/shared';
 
 const execFileAsync = promisify(execFile);
 
-export async function checkFfmpegAvailability(): Promise<{
+const FFMPEG_CACHE_TTL_MS = 10 * 60_000;
+let ffmpegCache: {
+  expiresAt: number;
+  value: { ffmpeg: string | null; ffprobe: string | null };
+} | null = null;
+let ffmpegInFlight: Promise<{
+  ffmpeg: string | null;
+  ffprobe: string | null;
+}> | null = null;
+
+export async function checkFfmpegAvailability(
+  forceRefresh = false
+): Promise<{
   ffmpeg: string | null;
   ffprobe: string | null;
 }> {
-  let ffmpegVer: string | null = null;
-  let ffprobeVer: string | null = null;
-  try {
-    const { stdout } = await execFileAsync('ffmpeg', ['-version'], {
-      timeout: 5000,
-    });
-    ffmpegVer = stdout.split(/\r?\n/)[0]?.trim() || 'available';
-  } catch {
-    ffmpegVer = null;
+  const now = Date.now();
+  if (!forceRefresh && ffmpegCache && ffmpegCache.expiresAt > now) {
+    return ffmpegCache.value;
   }
-  try {
-    const { stdout } = await execFileAsync('ffprobe', ['-version'], {
-      timeout: 5000,
-    });
-    ffprobeVer = stdout.split(/\r?\n/)[0]?.trim() || 'available';
-  } catch {
-    ffprobeVer = null;
+  if (!forceRefresh && ffmpegInFlight) {
+    return ffmpegInFlight;
   }
-  return { ffmpeg: ffmpegVer, ffprobe: ffprobeVer };
+
+  ffmpegInFlight = (async () => {
+    const [ffmpegVer, ffprobeVer] = await Promise.all([
+      execFileAsync('ffmpeg', ['-version'], { timeout: 5000 })
+        .then(({ stdout }) => stdout.split(/\r?\n/)[0]?.trim() || 'available')
+        .catch(() => null),
+      execFileAsync('ffprobe', ['-version'], { timeout: 5000 })
+        .then(({ stdout }) => stdout.split(/\r?\n/)[0]?.trim() || 'available')
+        .catch(() => null),
+    ]);
+    const value = { ffmpeg: ffmpegVer, ffprobe: ffprobeVer };
+    ffmpegCache = {
+      expiresAt: Date.now() + FFMPEG_CACHE_TTL_MS,
+      value,
+    };
+    return value;
+  })().finally(() => {
+    ffmpegInFlight = null;
+  });
+
+  return ffmpegInFlight;
 }
 
 /**
@@ -193,45 +214,54 @@ export async function extractThumbnails(
 ): Promise<string[]> {
   fs.mkdirSync(thumbDir, { recursive: true });
   const fractions = [0.05, 0.25, 0.5, 0.75];
-  const created: string[] = [];
+  const slots: Array<string | null> = new Array(fractions.length).fill(null);
+  let nextIdx = 0;
 
-  for (let i = 0; i < fractions.length; i++) {
-    const seekSec = Math.max(
-      0,
-      Math.min(Math.max(0, durationSec - 0.2), durationSec * fractions[i])
-    );
-    const outFile = path.join(thumbDir, `thumb_${i}.jpg`);
-    try {
-      await execFileAsync(
-        'ffmpeg',
-        [
-          '-y',
-          '-nostdin',
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-threads',
-          '1',
-          '-ss',
-          seekSec.toFixed(2),
-          '-i',
-          filePath,
-          '-frames:v',
-          '1',
-          '-q:v',
-          '3',
-          outFile,
-        ],
-        { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
+  const runWorker = async () => {
+    while (nextIdx < fractions.length) {
+      const i = nextIdx++;
+      const seekSec = Math.max(
+        0,
+        Math.min(Math.max(0, durationSec - 0.2), durationSec * fractions[i]!)
       );
-      if (fs.existsSync(outFile)) {
-        created.push(`thumb_${i}.jpg`);
+      const outName = `thumb_${i}.jpg`;
+      const outFile = path.join(thumbDir, outName);
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-nostdin',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-threads',
+            '1',
+            '-ss',
+            seekSec.toFixed(2),
+            '-i',
+            filePath,
+            '-frames:v',
+            '1',
+            '-vf',
+            "scale='min(640,iw)':-2",
+            '-q:v',
+            '3',
+            outFile,
+          ],
+          { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
+        );
+        if (fs.existsSync(outFile)) {
+          slots[i] = outName;
+        }
+      } catch {
+        // Continue trying remaining timestamps if one keyframe fails
       }
-    } catch {
-      // Continue trying remaining timestamps if one keyframe fails
     }
-  }
-  return created;
+  };
+
+  await Promise.all([runWorker(), runWorker()]);
+  return slots.filter((name): name is string => name !== null);
 }
 
 export function resolveFfmpegThreadBudget(): number {

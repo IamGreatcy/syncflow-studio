@@ -33,7 +33,9 @@ export declare class FacebookReelDuplicateError extends Error {
 export declare class ClipFlowDb {
     readonly sqlite: DatabaseSync;
     readonly cipher: SecretCipher;
+    private settingsCache;
     constructor(dbPath: string, keyPathOrHex?: string);
+    optimize(): void;
     checkpoint(): void;
     close(): void;
     importDatabaseFile(sourceDbPath: string): {
@@ -152,6 +154,16 @@ export declare class ClipFlowDb {
         fromDate?: string;
         toDate?: string;
     }): ContentItem[];
+    getHealthStats(): {
+        channels: number;
+        totalJobs: number;
+        activeJobs: number;
+        queuedJobs: number;
+        nativeScheduledJobs: number;
+        publishedJobs: number;
+        failedJobs: number;
+        cancelledJobs: number;
+    };
     getContent(id: string): ContentItem | null;
     createContentWithJobs(input: {
         id?: string;
@@ -211,11 +223,12 @@ export declare class ClipFlowDb {
     addJobLog(jobId: string, level: 'INFO' | 'WARN' | 'ERROR', stage: string, message: string, details?: Record<string, unknown> | null): JobLog;
     listJobLogs(jobId: string): JobLog[];
     private mapJob;
-    private getSettingRaw;
     private setSettingRaw;
     getSettingsFull(): AppSettingsFull;
     getSettingsPublic(): AppSettingsPublic;
     listExpiredMediaAssets(olderThanDays?: number): MediaAsset[];
+    listAllActiveMediaStorageKeys(): Set<string>;
+    listLocalEvictableR2Assets(olderThanHours?: number): MediaAsset[];
     backupToFile(destPath: string): void;
     updateSettings(patch: Partial<AppSettingsFull>): AppSettingsPublic;
 }

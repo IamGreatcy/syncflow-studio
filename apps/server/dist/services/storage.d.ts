@@ -13,8 +13,10 @@ export declare class StorageService {
     readonly uploadsDir: string;
     readonly thumbnailsDir: string;
     private readonly coverVideoBuilds;
+    private r2Cache;
     constructor(baseDataDir?: string);
     private createR2Client;
+    close(): void;
     resolveLocalPath(storageKey: string): string;
     resolveThumbnailDir(assetId: string): string;
     saveUploadStream(params: {
@@ -23,6 +25,7 @@ export declare class StorageService {
         mimeType: string;
         stream: Readable;
         settings: AppSettingsFull;
+        skipR2?: boolean;
     }): Promise<SavedObjectResult>;
     syncLocalFileToStorage(params: {
         localPath: string;
@@ -30,6 +33,7 @@ export declare class StorageService {
         mimeType: string;
         settings: AppSettingsFull;
     }): Promise<{
+        storageProvider: 'LOCAL' | 'R2';
         publicUrl: string | null;
         sizeBytes: number;
     }>;
@@ -66,6 +70,8 @@ export declare class StorageService {
         optimizedStorageKey?: string | null;
         customCoverKey?: string | null;
     }, settings: AppSettingsFull): Promise<void>;
+    evictLocalFileOnly(storageKey: string): Promise<boolean>;
+    pruneOrphanUploads(knownStorageKeys: Set<string>, minAgeMs?: number): Promise<number>;
     pruneOldCoverCache(maxAgeDays?: number): Promise<number>;
     backupDatabaseToR2(writeBackup: (destPath: string) => void, settings: AppSettingsFull, keepDays?: number): Promise<{
         uploadedKey: string | null;

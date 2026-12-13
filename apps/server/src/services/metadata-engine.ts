@@ -1089,6 +1089,28 @@ function sanitizeAiPlatformMetadata(
   return out;
 }
 
+const GEMINI_MODEL_COOLDOWN_MS = 5 * 60_000;
+const geminiModelCooldownUntil = new Map<string, number>();
+
+export function clearGeminiModelCooldownsForTest(): void {
+  geminiModelCooldownUntil.clear();
+}
+
+const FORMAT_PROMPT_RULES: Record<ContentFormat, string> = {
+  YOUTUBE_SHORTS:
+    '- YOUTUBE_SHORTS: { "title": "CLEAN <=52 chars WITHOUT #Shorts in title; front-load primary searchable keyword in first 35-40 chars + curiosity hook; complement cover text; NO < or >", "description": "2-3 concise lines (150-380 chars total): Line 1 primary keyword + crisp non-spoiler context; Line 2 episode-specific comment/Subscribe prompt; Line 3 #Shorts + 2-4 niche hashtags", "tags": ["8-12 real long-tail Thai/English search queries people type, <=500 chars total"] }',
+  YOUTUBE_LONG:
+    '- YOUTUBE_LONG: { "title": "<=68 chars front-loaded search SEO phrase + curiosity gap, NO < or >", "description": "Line 1-2 (<=140 chars) primary keyword + compelling hook before \'...more\' + concise summary + Takeaways/Chapters (if applicable) + Sources (if provided) + Subscribe/discussion CTA + 3 niche hashtags", "tags": ["10-15 real search phrases, <=500 chars total"] }',
+  TIKTOK:
+    '- TIKTOK: { "caption": "3 clean lines (120-280 chars total): Line 1 (STRICT <=75 chars, NO hashtags): exact-match TikTok Search keyword + hook visible BEFORE \'...เพิ่มเติม\'; Line 2 (<=105 chars): natural conversational long-tail search context + provocative comment question; Line 3: 3-5 niche search hashtags (NO #fyp, NO #Shorts)" }',
+  INSTAGRAM_REELS:
+    '- INSTAGRAM_REELS: { "caption": "3 clean lines (110-250 chars total): Line 1 (STRICT <=80 chars, NO hashtags): scroll-stopping hook + core keyword before \'...เพิ่มเติม\'; Line 2 (<=95 chars): DM-Share or Save CTA (IG\'s top 2026 signal: e.g. send to a friend / save for EP.2); Line 3: STRICTLY 3-5 specific niche hashtags (Meta 2026 5-tag cap; NO \'.\\n.\\n\' dot spacers)" }',
+  FACEBOOK_REELS:
+    '- FACEBOOK_REELS: { "title": "ULTRA-CRISP <=46 chars (1 punchy curiosity headline)", "description": "3 clean lines (100-230 chars total, MUST NOT repeat title verbatim!): Line 1 (<=95 chars): relatable angle or intriguing question that sparks comments & shares; Line 2 (<=75 chars): discussion/tag-a-friend CTA; Line 3: 2-4 targeted community/niche hashtags" }',
+  FACEBOOK_VIDEO:
+    '- FACEBOOK_VIDEO: { "title": "<=72 chars compelling headline", "description": "First 2 lines (<=125 chars) intriguing hook before \'See more\' + concise context + Sources (if any) + Comment/Share CTA + 2-4 niche hashtags" }',
+};
+
 export async function generateMetadataWithAI(params: {
   brief: MasterBrief;
   formats: ContentFormat[];
@@ -1164,12 +1186,7 @@ Strict 2026 Platform SEO, Above-the-Fold & Algorithm Rules:
 ${noSpoilerDirective}${epDirective ? `\n${epDirective}` : ''}
 - Anti-Slop Originality Rule: NEVER reuse generic boilerplate CTAs (like "กดติดตามไว้ไม่พลาดคลิปใหม่!"). Craft a distinct, episode-specific question or action aligned to each platform's #1 engagement driver.
 - Universal Hashtag Rule: Use 3 to 5 hyper-relevant niche/series/topic hashtags (2 to 4 on Facebook) placed STRICTLY on the final line (NEVER in Line 1 above "...more"). NEVER use generic spam tags (#fyp, #foryou, #viral, #trending, #reels, #คลิปสั้น, #TikTokThailand). NEVER leak platform tags across platforms (e.g., never put #Shorts on TikTok/IG/FB). NEVER force #สาระน่ารู้ onto horror/story/fiction episodes!
-- YOUTUBE_SHORTS: { "title": "CLEAN <=52 chars WITHOUT #Shorts in title; front-load primary searchable keyword in first 35-40 chars + curiosity hook; complement cover text; NO < or >", "description": "2-3 concise lines (150-380 chars total): Line 1 primary keyword + crisp non-spoiler context; Line 2 episode-specific comment/Subscribe prompt; Line 3 #Shorts + 2-4 niche hashtags", "tags": ["8-12 real long-tail Thai/English search queries people type, <=500 chars total"] }
-- YOUTUBE_LONG: { "title": "<=68 chars front-loaded search SEO phrase + curiosity gap, NO < or >", "description": "Line 1-2 (<=140 chars) primary keyword + compelling hook before '...more' + concise summary + Takeaways/Chapters (if applicable) + Sources (if provided) + Subscribe/discussion CTA + 3 niche hashtags", "tags": ["10-15 real search phrases, <=500 chars total"] }
-- TIKTOK: { "caption": "3 clean lines (120-280 chars total): Line 1 (STRICT <=75 chars, NO hashtags): exact-match TikTok Search keyword + hook visible BEFORE '...เพิ่มเติม'; Line 2 (<=105 chars): natural conversational long-tail search context + provocative comment question; Line 3: 3-5 niche search hashtags (NO #fyp, NO #Shorts)" }
-- INSTAGRAM_REELS: { "caption": "3 clean lines (110-250 chars total): Line 1 (STRICT <=80 chars, NO hashtags): scroll-stopping hook + core keyword before '...เพิ่มเติม'; Line 2 (<=95 chars): DM-Share or Save CTA (IG's top 2026 signal: e.g. send to a friend / save for EP.2); Line 3: STRICTLY 3-5 specific niche hashtags (Meta 2026 5-tag cap; NO '.\n.\n' dot spacers)" }
-- FACEBOOK_REELS: { "title": "ULTRA-CRISP <=46 chars (1 punchy curiosity headline)", "description": "3 clean lines (100-230 chars total, MUST NOT repeat title verbatim!): Line 1 (<=95 chars): relatable angle or intriguing question that sparks comments & shares; Line 2 (<=75 chars): discussion/tag-a-friend CTA; Line 3: 2-4 targeted community/niche hashtags" }
-- FACEBOOK_VIDEO: { "title": "<=72 chars compelling headline", "description": "First 2 lines (<=125 chars) intriguing hook before 'See more' + concise context + Sources (if any) + Comment/Share CTA + 2-4 niche hashtags" }
+${params.formats.map((fmt) => FORMAT_PROMPT_RULES[fmt]).join('\n')}
 
 Return ONLY a valid raw JSON object containing the exact requested keys from [${params.formats.join(', ')}].`;
 
@@ -1184,7 +1201,7 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
       const retiredOrPhantom = /^(?:gemini-2\.5-|gemini-3\.[67]-|gemini-3\.1-flash-lite$)/i;
       const preferredModel =
         preferredRaw && !retiredOrPhantom.test(preferredRaw) ? preferredRaw : '';
-      const candidateModels = dedupeStrings([
+      const allModels = dedupeStrings([
         preferredModel,
         'gemini-3.5-flash-lite',
         'gemini-3.8-flash',
@@ -1192,6 +1209,11 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
         'gemini-3-flash-preview',
         'gemini-3.1-flash-lite-preview',
       ]);
+      const nowMs = Date.now();
+      const healthyModels = allModels.filter(
+        (m) => (geminiModelCooldownUntil.get(m) ?? 0) <= nowMs
+      );
+      const candidateModels = healthyModels.length > 0 ? healthyModels : allModels;
 
       const thinkingForModel = (modelName: string): Record<string, unknown> => {
         if (/^gemini-3(?:\.\d+)?-flash-lite/i.test(modelName)) {
@@ -1213,7 +1235,7 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
             const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
             const res = await fetch(url, {
               method: 'POST',
-              signal: AbortSignal.timeout(20_000),
+              signal: AbortSignal.timeout(15_000),
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 contents: [{ parts: [{ text: prompt }] }],
@@ -1225,6 +1247,7 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
               }),
             });
             if (res.ok) {
+              geminiModelCooldownUntil.delete(model);
               const data = (await res.json()) as {
                 candidates?: Array<{
                   content?: { parts?: Array<{ text?: string; thought?: boolean }> };
@@ -1242,14 +1265,16 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
               if (res.status === 400 && /API key/i.test(errBody)) {
                 continue;
               }
-              // Model-level errors (overloaded/deprecated/unsupported) won't be fixed by rotating keys -> skip straight to next model
+              // Model-level errors (overloaded/deprecated/unsupported) won't be fixed by rotating keys -> cooldown & skip to next model
               if (res.status === 400 || res.status === 404 || res.status === 503 || res.status >= 500) {
+                geminiModelCooldownUntil.set(model, Date.now() + GEMINI_MODEL_COOLDOWN_MS);
                 continue outer;
               }
             }
           } catch (fetchErr) {
             lastErr = fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr));
-            // Timeout / transient network error on this model -> move to next model quickly
+            // Timeout / transient network error on this model -> cooldown & move to next model quickly
+            geminiModelCooldownUntil.set(model, Date.now() + GEMINI_MODEL_COOLDOWN_MS);
             continue outer;
           }
         }
@@ -1264,6 +1289,7 @@ Return ONLY a valid raw JSON object containing the exact requested keys from [${
       const model = settings.aiModel || 'gpt-4o-mini';
       const res = await fetch(`${base}/chat/completions`, {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${settings.aiApiKey}`,

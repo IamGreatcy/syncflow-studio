@@ -26,6 +26,7 @@ export class FacebookReelDuplicateError extends Error {
 export class ClipFlowDb {
     sqlite;
     cipher;
+    settingsCache = null;
     constructor(dbPath, keyPathOrHex) {
         if (dbPath !== ':memory:') {
             const dir = path.dirname(dbPath);
@@ -36,9 +37,23 @@ export class ClipFlowDb {
         this.sqlite = new DatabaseSync(dbPath);
         this.cipher = new SecretCipher(keyPathOrHex);
         this.sqlite.exec('PRAGMA journal_mode = WAL;');
+        this.sqlite.exec('PRAGMA synchronous = NORMAL;');
         this.sqlite.exec('PRAGMA foreign_keys = ON;');
         this.sqlite.exec('PRAGMA busy_timeout = 5000;');
+        this.sqlite.exec('PRAGMA temp_store = MEMORY;');
+        this.sqlite.exec('PRAGMA cache_size = -16000;');
+        if (dbPath !== ':memory:') {
+            this.sqlite.exec('PRAGMA mmap_size = 134217728;');
+        }
         this.migrate();
+    }
+    optimize() {
+        try {
+            this.sqlite.exec('PRAGMA optimize;');
+        }
+        catch {
+            // Ignore if in-memory or closing
+        }
     }
     checkpoint() {
         try {
@@ -49,6 +64,7 @@ export class ClipFlowDb {
         }
     }
     close() {
+        this.optimize();
         this.checkpoint();
         this.sqlite.close();
     }
@@ -110,6 +126,7 @@ export class ClipFlowDb {
             this.sqlite.exec('PRAGMA foreign_keys = ON;');
             this.checkpoint();
         }
+        this.settingsCache = null;
         return {
             channels: this.listChannels().length,
             accounts: this.listAccounts().length,
@@ -253,8 +270,12 @@ export class ClipFlowDb {
 
       CREATE INDEX IF NOT EXISTS idx_jobs_due ON publish_jobs(status, scheduled_at, prewarm_at);
       CREATE INDEX IF NOT EXISTS idx_jobs_content ON publish_jobs(content_item_id);
+      CREATE INDEX IF NOT EXISTS idx_jobs_channel_sched ON publish_jobs(channel_id, scheduled_at);
       CREATE INDEX IF NOT EXISTS idx_content_date ON content_items(channel_id, target_date);
+      CREATE INDEX IF NOT EXISTS idx_content_media ON content_items(media_asset_id);
       CREATE INDEX IF NOT EXISTS idx_rules_channel ON schedule_rules(channel_id, day_of_week);
+      CREATE INDEX IF NOT EXISTS idx_accounts_channel ON social_accounts(channel_id);
+      CREATE INDEX IF NOT EXISTS idx_media_channel_created ON media_assets(channel_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_logs_job ON job_logs(job_id, created_at);
     `);
         const cols = plainList(this.sqlite.prepare('PRAGMA table_info(media_assets)').all()).map((c) => c.name);
@@ -691,7 +712,101 @@ export class ClipFlowDb {
         const rows = plainList(this.sqlite
             .prepare(`SELECT * FROM content_items ${where} ORDER BY target_date ASC, created_at DESC`)
             .all(...args));
-        return rows.map((r) => this.hydrateContent(this.mapContent(r)));
+        if (rows.length === 0)
+            return [];
+        const items = rows.map((r) => this.mapContent(r));
+        const mediaIds = Array.from(new Set(items.map((i) => i.mediaAssetId).filter(Boolean)));
+        const contentIds = items.map((i) => i.id);
+        const mediaById = new Map();
+        for (let i = 0; i < mediaIds.length; i += 400) {
+            const chunk = mediaIds.slice(i, i + 400);
+            const placeholders = chunk.map(() => '?').join(', ');
+            const mRows = plainList(this.sqlite
+                .prepare(`SELECT * FROM media_assets WHERE id IN (${placeholders})`)
+                .all(...chunk));
+            for (const mr of mRows) {
+                const asset = this.mapMediaAsset(mr);
+                mediaById.set(asset.id, asset);
+            }
+        }
+        const jobsByContentId = new Map();
+        for (let i = 0; i < contentIds.length; i += 400) {
+            const chunk = contentIds.slice(i, i + 400);
+            const placeholders = chunk.map(() => '?').join(', ');
+            const jRows = plainList(this.sqlite
+                .prepare(`SELECT j.*, a.account_name, a.connection_mode,
+                    c.target_date AS content_target_date,
+                    c.master_brief_json AS content_master_brief_json,
+                    c.media_asset_id AS content_media_asset_id,
+                    m.original_filename AS media_original_filename,
+                    m.custom_cover_key AS media_custom_cover_key,
+                    m.thumbnail_paths_json AS media_thumbnail_paths_json
+             FROM publish_jobs j
+             LEFT JOIN social_accounts a ON a.id = j.social_account_id
+             LEFT JOIN content_items c ON c.id = j.content_item_id
+             LEFT JOIN media_assets m ON m.id = c.media_asset_id
+             WHERE j.content_item_id IN (${placeholders})
+             ORDER BY j.scheduled_at ASC`)
+                .all(...chunk));
+            for (const jr of jRows) {
+                const job = this.mapJob(jr);
+                const list = jobsByContentId.get(job.contentItemId) ?? [];
+                list.push(job);
+                jobsByContentId.set(job.contentItemId, list);
+            }
+        }
+        for (const item of items) {
+            item.mediaAsset = mediaById.get(item.mediaAssetId);
+            item.jobs = jobsByContentId.get(item.id) ?? [];
+        }
+        return items;
+    }
+    getHealthStats() {
+        const chRow = plain(this.sqlite.prepare('SELECT COUNT(*) AS c FROM channels').get());
+        const statusRows = plainList(this.sqlite
+            .prepare('SELECT status, COUNT(*) AS c FROM publish_jobs GROUP BY status')
+            .all());
+        const queuedSet = new Set([
+            'QUEUED',
+            'PREUPLOADING',
+            'PREWARMING',
+            'READY_TO_PUBLISH',
+            'PUBLISHING',
+        ]);
+        const terminalSet = new Set(['PUBLISHED', 'FAILED', 'CANCELLED']);
+        let totalJobs = 0;
+        let activeJobs = 0;
+        let queuedJobs = 0;
+        let nativeScheduledJobs = 0;
+        let publishedJobs = 0;
+        let failedJobs = 0;
+        let cancelledJobs = 0;
+        for (const r of statusRows) {
+            const count = Number(r.c ?? 0);
+            totalJobs += count;
+            if (!terminalSet.has(r.status))
+                activeJobs += count;
+            if (queuedSet.has(r.status))
+                queuedJobs += count;
+            if (r.status === 'NATIVE_SCHEDULED')
+                nativeScheduledJobs += count;
+            else if (r.status === 'PUBLISHED')
+                publishedJobs += count;
+            else if (r.status === 'FAILED')
+                failedJobs += count;
+            else if (r.status === 'CANCELLED')
+                cancelledJobs += count;
+        }
+        return {
+            channels: Number(chRow?.c ?? 0),
+            totalJobs,
+            activeJobs,
+            queuedJobs,
+            nativeScheduledJobs,
+            publishedJobs,
+            failedJobs,
+            cancelledJobs,
+        };
     }
     getContent(id) {
         const row = plain(this.sqlite.prepare('SELECT * FROM content_items WHERE id = ?').get(id));
@@ -1087,17 +1202,6 @@ export class ClipFlowDb {
         };
     }
     // ---------- App Settings ----------
-    getSettingRaw(key, envFallback = '') {
-        const row = plain(this.sqlite
-            .prepare('SELECT value_encrypted FROM app_settings WHERE key = ?')
-            .get(key));
-        if (row && typeof row.value_encrypted === 'string') {
-            const dec = this.cipher.decrypt(row.value_encrypted);
-            if (dec !== null)
-                return dec;
-        }
-        return envFallback;
-    }
     setSettingRaw(key, value) {
         const enc = this.cipher.encrypt(value) ?? '';
         const now = new Date().toISOString();
@@ -1105,35 +1209,79 @@ export class ClipFlowDb {
             .prepare(`INSERT INTO app_settings (key, value_encrypted, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_encrypted = excluded.value_encrypted, updated_at = excluded.updated_at`)
             .run(key, enc, now);
+        this.settingsCache = null;
     }
     getSettingsFull() {
-        const envProvider = (process.env.AI_PROVIDER || '').toUpperCase();
-        const aiProvider = (this.getSettingRaw('aiProvider', envProvider) ||
-            'NONE');
-        return {
-            aiProvider: aiProvider === 'GEMINI' || aiProvider === 'OPENAI' ? aiProvider : 'NONE',
-            aiModel: this.getSettingRaw('aiModel', process.env.AI_MODEL ||
-                (aiProvider === 'GEMINI' ? 'gemini-3.8-flash' : 'gpt-4o-mini')),
-            aiBaseUrl: this.getSettingRaw('aiBaseUrl', process.env.AI_BASE_URL || ''),
-            aiApiKey: this.getSettingRaw('aiApiKey', process.env.AI_API_KEY || ''),
-            r2AccountId: this.getSettingRaw('r2AccountId', process.env.R2_ACCOUNT_ID || ''),
-            r2AccessKeyId: this.getSettingRaw('r2AccessKeyId', process.env.R2_ACCESS_KEY_ID || ''),
-            r2SecretAccessKey: this.getSettingRaw('r2SecretAccessKey', process.env.R2_SECRET_ACCESS_KEY || ''),
-            r2BucketName: this.getSettingRaw('r2BucketName', process.env.R2_BUCKET_NAME || ''),
-            r2PublicBaseUrl: this.getSettingRaw('r2PublicBaseUrl', process.env.R2_PUBLIC_BASE_URL || ''),
-            unifiedApiBaseUrl: this.getSettingRaw('unifiedApiBaseUrl', process.env.UNIFIED_API_BASE_URL || ''),
-            unifiedApiKey: this.getSettingRaw('unifiedApiKey', process.env.UNIFIED_API_KEY || ''),
-            notificationWebhookUrl: this.getSettingRaw('notificationWebhookUrl', process.env.NOTIFICATION_WEBHOOK_URL || ''),
-            maxChannels: Number(this.getSettingRaw('maxChannels', process.env.MAX_CHANNELS || '3') || 3),
-            synccutDataDir: this.getSettingRaw('synccutDataDir', process.env.SYNCCUT_DATA_DIR ||
-                'C:\\Users\\iamgr\\Desktop\\SyncCut\\.studio-data'),
-            googleClientId: this.getSettingRaw('googleClientId', process.env.GOOGLE_CLIENT_ID || ''),
-            googleClientSecret: this.getSettingRaw('googleClientSecret', process.env.GOOGLE_CLIENT_SECRET || ''),
-            metaAppId: this.getSettingRaw('metaAppId', process.env.META_APP_ID || ''),
-            metaAppSecret: this.getSettingRaw('metaAppSecret', process.env.META_APP_SECRET || ''),
-            tiktokClientKey: this.getSettingRaw('tiktokClientKey', process.env.TIKTOK_CLIENT_KEY || ''),
-            tiktokClientSecret: this.getSettingRaw('tiktokClientSecret', process.env.TIKTOK_CLIENT_SECRET || ''),
+        const envSig = [
+            process.env.AI_PROVIDER || '',
+            process.env.AI_MODEL || '',
+            process.env.AI_BASE_URL || '',
+            process.env.AI_API_KEY || '',
+            process.env.R2_ACCOUNT_ID || '',
+            process.env.R2_ACCESS_KEY_ID || '',
+            process.env.R2_SECRET_ACCESS_KEY || '',
+            process.env.R2_BUCKET_NAME || '',
+            process.env.R2_PUBLIC_BASE_URL || '',
+            process.env.UNIFIED_API_BASE_URL || '',
+            process.env.UNIFIED_API_KEY || '',
+            process.env.NOTIFICATION_WEBHOOK_URL || '',
+            process.env.MAX_CHANNELS || '',
+            process.env.SYNCCUT_DATA_DIR || '',
+            process.env.GOOGLE_CLIENT_ID || '',
+            process.env.GOOGLE_CLIENT_SECRET || '',
+            process.env.META_APP_ID || '',
+            process.env.META_APP_SECRET || '',
+            process.env.TIKTOK_CLIENT_KEY || '',
+            process.env.TIKTOK_CLIENT_SECRET || '',
+        ].join('\u0000');
+        if (this.settingsCache && this.settingsCache.envSig === envSig) {
+            return { ...this.settingsCache.value };
+        }
+        const rows = plainList(this.sqlite.prepare('SELECT key, value_encrypted FROM app_settings').all());
+        const encMap = new Map();
+        for (const r of rows) {
+            if (typeof r.key === 'string' && typeof r.value_encrypted === 'string') {
+                encMap.set(r.key, r.value_encrypted);
+            }
+        }
+        const getVal = (key, envFallback = '') => {
+            const enc = encMap.get(key);
+            if (enc !== undefined) {
+                const dec = this.cipher.decrypt(enc);
+                if (dec !== null)
+                    return dec;
+            }
+            return envFallback;
         };
+        const envProvider = (process.env.AI_PROVIDER || '').toUpperCase();
+        const rawProvider = (getVal('aiProvider', envProvider) || 'NONE').toUpperCase();
+        const aiProvider = rawProvider === 'GEMINI' || rawProvider === 'OPENAI' ? rawProvider : 'NONE';
+        const resolved = {
+            aiProvider,
+            aiModel: getVal('aiModel', process.env.AI_MODEL ||
+                (aiProvider === 'GEMINI' ? 'gemini-3.8-flash' : 'gpt-4o-mini')),
+            aiBaseUrl: getVal('aiBaseUrl', process.env.AI_BASE_URL || ''),
+            aiApiKey: getVal('aiApiKey', process.env.AI_API_KEY || ''),
+            r2AccountId: getVal('r2AccountId', process.env.R2_ACCOUNT_ID || ''),
+            r2AccessKeyId: getVal('r2AccessKeyId', process.env.R2_ACCESS_KEY_ID || ''),
+            r2SecretAccessKey: getVal('r2SecretAccessKey', process.env.R2_SECRET_ACCESS_KEY || ''),
+            r2BucketName: getVal('r2BucketName', process.env.R2_BUCKET_NAME || ''),
+            r2PublicBaseUrl: getVal('r2PublicBaseUrl', process.env.R2_PUBLIC_BASE_URL || ''),
+            unifiedApiBaseUrl: getVal('unifiedApiBaseUrl', process.env.UNIFIED_API_BASE_URL || ''),
+            unifiedApiKey: getVal('unifiedApiKey', process.env.UNIFIED_API_KEY || ''),
+            notificationWebhookUrl: getVal('notificationWebhookUrl', process.env.NOTIFICATION_WEBHOOK_URL || ''),
+            maxChannels: Number(getVal('maxChannels', process.env.MAX_CHANNELS || '3') || 3),
+            synccutDataDir: getVal('synccutDataDir', process.env.SYNCCUT_DATA_DIR ||
+                'C:\\Users\\iamgr\\Desktop\\SyncCut\\.studio-data'),
+            googleClientId: getVal('googleClientId', process.env.GOOGLE_CLIENT_ID || ''),
+            googleClientSecret: getVal('googleClientSecret', process.env.GOOGLE_CLIENT_SECRET || ''),
+            metaAppId: getVal('metaAppId', process.env.META_APP_ID || ''),
+            metaAppSecret: getVal('metaAppSecret', process.env.META_APP_SECRET || ''),
+            tiktokClientKey: getVal('tiktokClientKey', process.env.TIKTOK_CLIENT_KEY || ''),
+            tiktokClientSecret: getVal('tiktokClientSecret', process.env.TIKTOK_CLIENT_SECRET || ''),
+        };
+        this.settingsCache = { envSig, value: resolved };
+        return { ...resolved };
     }
     getSettingsPublic() {
         const full = this.getSettingsFull();
@@ -1194,6 +1342,50 @@ export class ClipFlowDb {
             .all(cutoffIso, cutoffIso));
         return rows.map((r) => this.mapMediaAsset(r));
     }
+    listAllActiveMediaStorageKeys() {
+        const rows = plainList(this.sqlite
+            .prepare('SELECT storage_key, optimized_storage_key FROM media_assets')
+            .all());
+        const keys = new Set();
+        for (const r of rows) {
+            if (r.storage_key)
+                keys.add(r.storage_key.replace(/^\/+/, ''));
+            if (r.optimized_storage_key) {
+                keys.add(r.optimized_storage_key.replace(/^\/+/, ''));
+            }
+        }
+        return keys;
+    }
+    listLocalEvictableR2Assets(olderThanHours = 48) {
+        const cutoffIso = new Date(Date.now() - Math.max(1, olderThanHours) * 60 * 60_000).toISOString();
+        const rows = plainList(this.sqlite
+            .prepare(`SELECT m.* FROM media_assets m
+           WHERE m.storage_provider = 'R2'
+             AND m.created_at < ?
+             AND EXISTS (
+               SELECT 1 FROM content_items c
+               JOIN publish_jobs j ON j.content_item_id = c.id
+               WHERE c.media_asset_id = m.id
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM content_items c
+               WHERE c.media_asset_id = m.id AND c.status IN ('DRAFT', 'SCHEDULED')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM content_items c
+               JOIN publish_jobs j ON j.content_item_id = c.id
+               WHERE c.media_asset_id = m.id
+                 AND j.status NOT IN ('PUBLISHED', 'CANCELLED')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM content_items c
+               JOIN publish_jobs j ON j.content_item_id = c.id
+               WHERE c.media_asset_id = m.id
+                 AND j.updated_at >= ?
+             )`)
+            .all(cutoffIso, cutoffIso));
+        return rows.map((r) => this.mapMediaAsset(r));
+    }
     backupToFile(destPath) {
         const escaped = destPath.replace(/'/g, "''");
         this.sqlite.exec(`VACUUM INTO '${escaped}'`);
@@ -1206,6 +1398,7 @@ export class ClipFlowDb {
             // Do not overwrite existing secret if UI sends empty string for secret field unless explicitly cleared
             this.setSettingRaw(k, String(v));
         }
+        this.settingsCache = null;
         return this.getSettingsPublic();
     }
 }

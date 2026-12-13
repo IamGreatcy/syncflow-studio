@@ -45,6 +45,7 @@ export class SchedulerEngine {
   private timer: NodeJS.Timeout | null = null;
   private tokenTimer: NodeJS.Timeout | null = null;
   private maintenanceTimer: NodeJS.Timeout | null = null;
+  private localHygieneTimer: NodeJS.Timeout | null = null;
   private isTickRunning = false;
   private currentTickPromise: Promise<unknown> | null = null;
   private readonly tokenRefreshLocks = new Map<string, Promise<boolean>>();
@@ -73,13 +74,21 @@ export class SchedulerEngine {
       });
     }, 30 * 60_000);
 
-    // Daily R2 backup + stale cache & expired media garbage collection (every 24h)
+    // Daily R2 backup + expired media GC (every 24h)
     this.maintenanceTimer = setInterval(() => {
       void this.runDailyMaintenance().catch((err) => {
         console.error('[Scheduler] maintenance error:', err);
       });
     }, 24 * 60 * 60_000);
     this.maintenanceTimer.unref?.();
+
+    // Local disk hygiene & DB optimization (every 6h) to protect small volumes
+    this.localHygieneTimer = setInterval(() => {
+      void this.runLocalHygiene().catch((err) => {
+        console.error('[Scheduler] local hygiene error:', err);
+      });
+    }, 6 * 60 * 60_000);
+    this.localHygieneTimer.unref?.();
 
     // Kick off an initial tick shortly after boot
     setTimeout(() => {
@@ -100,6 +109,10 @@ export class SchedulerEngine {
       clearInterval(this.maintenanceTimer);
       this.maintenanceTimer = null;
     }
+    if (this.localHygieneTimer) {
+      clearInterval(this.localHygieneTimer);
+      this.localHygieneTimer = null;
+    }
   }
 
   async stopAndDrain(timeoutMs = 15_000): Promise<void> {
@@ -109,6 +122,47 @@ export class SchedulerEngine {
       this.currentTickPromise.catch(() => {}),
       new Promise((resolve) => setTimeout(resolve, timeoutMs)),
     ]);
+  }
+
+  async runLocalHygiene(evictR2OlderThanHours = 48): Promise<{
+    prunedCoverCache: number;
+    evictedR2LocalFiles: number;
+    prunedOrphanUploads: number;
+  }> {
+    const prunedCoverCache = await this.storage.pruneOldCoverCache(1).catch(() => 0);
+
+    let evictedR2LocalFiles = 0;
+    try {
+      const evictable = this.db.listLocalEvictableR2Assets(evictR2OlderThanHours);
+      for (const asset of evictable) {
+        if (
+          asset.storageKey &&
+          (await this.storage.evictLocalFileOnly(asset.storageKey))
+        ) {
+          evictedR2LocalFiles++;
+        }
+        if (
+          asset.optimizedStorageKey &&
+          asset.optimizedStorageKey !== asset.storageKey &&
+          (await this.storage.evictLocalFileOnly(asset.optimizedStorageKey))
+        ) {
+          evictedR2LocalFiles++;
+        }
+      }
+    } catch (err) {
+      console.error('[Scheduler] R2 local cache eviction failed:', err);
+    }
+
+    let prunedOrphanUploads = 0;
+    try {
+      const knownKeys = this.db.listAllActiveMediaStorageKeys();
+      prunedOrphanUploads = await this.storage.pruneOrphanUploads(knownKeys);
+    } catch (err) {
+      console.error('[Scheduler] Orphan upload sweep failed:', err);
+    }
+
+    this.db.optimize();
+    return { prunedCoverCache, evictedR2LocalFiles, prunedOrphanUploads };
   }
 
   async runDailyMaintenance(retentionDays = 30): Promise<{
@@ -130,7 +184,7 @@ export class SchedulerEngine {
       console.error('[Scheduler] R2 SQLite backup failed:', err);
     }
 
-    const prunedCoverCache = await this.storage.pruneOldCoverCache(7).catch(() => 0);
+    const hygiene = await this.runLocalHygiene(48);
 
     let reclaimedMediaAssets = 0;
     try {
@@ -143,7 +197,11 @@ export class SchedulerEngine {
       console.error('[Scheduler] Expired media GC failed:', err);
     }
 
-    return { backupKey, prunedCoverCache, reclaimedMediaAssets };
+    return {
+      backupKey,
+      prunedCoverCache: hygiene.prunedCoverCache,
+      reclaimedMediaAssets,
+    };
   }
 
   nudge(): void {
@@ -166,30 +224,58 @@ export class SchedulerEngine {
     const runPromise = (async () => {
       try {
         const dueJobs = this.db.claimDueJobs(now.toISOString(), 10, this.liveFacebookReelsEnabled);
-      const results: Array<{ jobId: string; status: string }> = [];
-      const seenLiveOfficialAccountIds = new Set<string>();
+        const results: Array<{ jobId: string; status: string }> = [];
+        const seenLiveOfficialAccountIds = new Set<string>();
+        const bucketsByAccount = new Map<string, PublishJob[]>();
 
-      for (const job of dueJobs) {
-        const acc = this.db.getAccount(job.socialAccountId);
-        if (acc?.connectionMode === 'LIVE_OFFICIAL') {
-          if (seenLiveOfficialAccountIds.has(job.socialAccountId)) {
-            const staggeredRetry = new Date(now.getTime() + 90_000).toISOString();
-            this.db.updateJob(job.id, {
-              lockedUntil: null,
-              nextRetryAt: staggeredRetry,
-            }, isOfficialFacebookReel(job) ? job.lockedUntil ?? undefined : undefined);
-            results.push({ jobId: job.id, status: job.status });
-            continue;
+        for (const job of dueJobs) {
+          const acc = this.db.getAccount(job.socialAccountId);
+          if (acc?.connectionMode === 'LIVE_OFFICIAL') {
+            if (seenLiveOfficialAccountIds.has(job.socialAccountId)) {
+              const staggeredRetry = new Date(now.getTime() + 90_000).toISOString();
+              this.db.updateJob(
+                job.id,
+                {
+                  lockedUntil: null,
+                  nextRetryAt: staggeredRetry,
+                },
+                isOfficialFacebookReel(job) ? job.lockedUntil ?? undefined : undefined
+              );
+              results.push({ jobId: job.id, status: job.status });
+              continue;
+            }
+            seenLiveOfficialAccountIds.add(job.socialAccountId);
           }
-          seenLiveOfficialAccountIds.add(job.socialAccountId);
-        }
-        const jobTime = isOfficialFacebookReel(job)
-          ? new Date(now.getTime() + Math.floor(performance.now() - tickStartedAt)) : now;
-        const updated = await this.executeClaimedJob(job, jobTime, false);
-        results.push({ jobId: job.id, status: updated.status });
-      }
 
-      return { processed: results.length, results };
+          const bucket = bucketsByAccount.get(job.socialAccountId) ?? [];
+          bucket.push(job);
+          bucketsByAccount.set(job.socialAccountId, bucket);
+        }
+
+        const bucketList = Array.from(bucketsByAccount.values());
+        let bucketIdx = 0;
+        const workerCount = Math.min(3, bucketList.length);
+
+        const runBucketWorker = async () => {
+          while (bucketIdx < bucketList.length) {
+            const bucket = bucketList[bucketIdx++]!;
+            for (const job of bucket) {
+              const jobTime = isOfficialFacebookReel(job)
+                ? new Date(now.getTime() + Math.floor(performance.now() - tickStartedAt))
+                : now;
+              const updated = await this.executeClaimedJob(job, jobTime, false);
+              results.push({ jobId: job.id, status: updated.status });
+            }
+          }
+        };
+
+        if (workerCount > 0) {
+          await Promise.all(
+            Array.from({ length: workerCount }, () => runBucketWorker())
+          );
+        }
+
+        return { processed: results.length, results };
       } finally {
         this.isTickRunning = false;
         this.currentTickPromise = null;

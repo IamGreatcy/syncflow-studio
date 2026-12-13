@@ -15,6 +15,7 @@ export declare class SchedulerEngine {
     private timer;
     private tokenTimer;
     private maintenanceTimer;
+    private localHygieneTimer;
     private isTickRunning;
     private currentTickPromise;
     private readonly tokenRefreshLocks;
@@ -25,6 +26,11 @@ export declare class SchedulerEngine {
     start(intervalMs?: number): void;
     stop(): void;
     stopAndDrain(timeoutMs?: number): Promise<void>;
+    runLocalHygiene(evictR2OlderThanHours?: number): Promise<{
+        prunedCoverCache: number;
+        evictedR2LocalFiles: number;
+        prunedOrphanUploads: number;
+    }>;
     runDailyMaintenance(retentionDays?: number): Promise<{
         backupKey: string | null;
         prunedCoverCache: number;

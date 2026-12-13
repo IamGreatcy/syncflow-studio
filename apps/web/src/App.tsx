@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CalendarDays,
@@ -18,15 +18,46 @@ import {
 import { api, type ChannelWithAccounts } from './api';
 import { SegmentedControl, ToastBanner } from './components/AppleUI';
 import { CalendarView } from './components/CalendarView';
-import { SyncCutLibraryView } from './components/SyncCutLibraryView';
-import { ScheduleMatrixView } from './components/ScheduleMatrixView';
-import { JobsView } from './components/JobsView';
-import { ChannelsView } from './components/ChannelsView';
-import { TemplatesSettingsView } from './components/TemplatesSettingsView';
-import {
-  ContentPlannerModal,
-  type PlannerPrefill,
-} from './components/ContentPlannerModal';
+import type { PlannerPrefill } from './components/ContentPlannerModal';
+
+const SyncCutLibraryView = lazy(() =>
+  import('./components/SyncCutLibraryView').then((m) => ({
+    default: m.SyncCutLibraryView,
+  }))
+);
+const ScheduleMatrixView = lazy(() =>
+  import('./components/ScheduleMatrixView').then((m) => ({
+    default: m.ScheduleMatrixView,
+  }))
+);
+const JobsView = lazy(() =>
+  import('./components/JobsView').then((m) => ({ default: m.JobsView }))
+);
+const ChannelsView = lazy(() =>
+  import('./components/ChannelsView').then((m) => ({
+    default: m.ChannelsView,
+  }))
+);
+const TemplatesSettingsView = lazy(() =>
+  import('./components/TemplatesSettingsView').then((m) => ({
+    default: m.TemplatesSettingsView,
+  }))
+);
+const ContentPlannerModal = lazy(() =>
+  import('./components/ContentPlannerModal').then((m) => ({
+    default: m.ContentPlannerModal,
+  }))
+);
+
+const IN_FLIGHT_JOB_STATUSES = new Set([
+  'PREUPLOADING',
+  'PREWARMING',
+  'READY_TO_PUBLISH',
+  'PUBLISHING',
+  'UPLOADED',
+  'PROCESSING',
+  'PUBLISH_REQUESTED',
+]);
 
 type NavTab =
   | 'calendar'
@@ -157,13 +188,30 @@ export function App() {
     void loadChannelsAndHealth();
   }, [loadChannelsAndHealth]);
 
+  const hasInFlightJobs = jobs.some((j) => IN_FLIGHT_JOB_STATUSES.has(j.status));
+
   useEffect(() => {
     void loadChannelWork();
-    const timer = setInterval(() => {
-      void loadChannelWork();
-    }, 10_000);
-    return () => clearInterval(timer);
   }, [loadChannelWork]);
+
+  useEffect(() => {
+    const intervalMs = hasInFlightJobs ? 8_000 : 30_000;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadChannelWork();
+      }
+    }, intervalMs);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void loadChannelWork();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [loadChannelWork, hasInFlightJobs]);
 
   const activeChannel =
     channels.find((c) => c.id === activeChannelId) ?? channels[0] ?? null;
@@ -484,67 +532,77 @@ export function App() {
                 />
               )}
 
-              {tab === 'synccut' && (
-                <SyncCutLibraryView
-                  channel={activeChannel}
-                  connected={synccutState.connected}
-                  dataDir={synccutState.dataDir}
-                  episodes={synccutState.episodes}
-                  onRefresh={loadSyncCut}
-                  onOpenSettings={() => setTab('settings')}
-                  onNotify={notify}
-                  onImported={(res, targetDate) => {
-                    setPlannerState({
-                      open: true,
-                      dateStr: targetDate,
-                      file: null,
-                      prefill: {
-                        asset: res.asset,
-                        brief: res.brief,
-                        metadata: res.metadata,
-                        engineUsed: res.engineUsed,
-                        startStep: '2',
-                      },
-                    });
-                    notify('success', 'นำเข้าคลิปและสร้างแคปชั่นแล้ว');
-                  }}
-                />
-              )}
+              {tab !== 'calendar' && (
+                <Suspense
+                  fallback={
+                    <div className="apple-card p-8 text-center text-[13px] text-apple-secondary">
+                      กำลังโหลด...
+                    </div>
+                  }
+                >
+                  {tab === 'synccut' && (
+                    <SyncCutLibraryView
+                      channel={activeChannel}
+                      connected={synccutState.connected}
+                      dataDir={synccutState.dataDir}
+                      episodes={synccutState.episodes}
+                      onRefresh={loadSyncCut}
+                      onOpenSettings={() => setTab('settings')}
+                      onNotify={notify}
+                      onImported={(res, targetDate) => {
+                        setPlannerState({
+                          open: true,
+                          dateStr: targetDate,
+                          file: null,
+                          prefill: {
+                            asset: res.asset,
+                            brief: res.brief,
+                            metadata: res.metadata,
+                            engineUsed: res.engineUsed,
+                            startStep: '2',
+                          },
+                        });
+                        notify('success', 'นำเข้าคลิปและสร้างแคปชั่นแล้ว');
+                      }}
+                    />
+                  )}
 
-              {tab === 'schedule' && (
-                <ScheduleMatrixView
-                  channel={activeChannel}
-                  onNotify={notify}
-                />
-              )}
+                  {tab === 'schedule' && (
+                    <ScheduleMatrixView
+                      channel={activeChannel}
+                      onNotify={notify}
+                    />
+                  )}
 
-              {tab === 'jobs' && (
-                <JobsView
-                  channel={activeChannel}
-                  jobs={jobs}
-                  contents={contents}
-                  onRefresh={loadChannelWork}
-                  onNotify={notify}
-                />
-              )}
+                  {tab === 'jobs' && (
+                    <JobsView
+                      channel={activeChannel}
+                      jobs={jobs}
+                      contents={contents}
+                      onRefresh={loadChannelWork}
+                      onNotify={notify}
+                    />
+                  )}
 
-              {tab === 'channels' && (
-                <ChannelsView
-                  channels={channels}
-                  activeChannel={activeChannel}
-                  maxChannels={maxChannels}
-                  onSelectChannel={setActiveChannelId}
-                  onReload={loadChannelsAndHealth}
-                  onNotify={notify}
-                />
-              )}
+                  {tab === 'channels' && (
+                    <ChannelsView
+                      channels={channels}
+                      activeChannel={activeChannel}
+                      maxChannels={maxChannels}
+                      onSelectChannel={setActiveChannelId}
+                      onReload={loadChannelsAndHealth}
+                      onNotify={notify}
+                    />
+                  )}
 
-              {tab === 'settings' && (
-                <TemplatesSettingsView
-                  channel={activeChannel}
-                  onSettingsUpdated={loadChannelsAndHealth}
-                  onNotify={notify}
-                />
+                  {tab === 'settings' && (
+                    <TemplatesSettingsView
+                      channel={activeChannel}
+                      onSettingsUpdated={loadChannelsAndHealth}
+                      onNotify={notify}
+                    />
+                  )}
+                </Suspense>
               )}
             </>
           )}
@@ -552,23 +610,25 @@ export function App() {
       </div>
 
       {plannerState.open && activeChannel && (
-        <ContentPlannerModal
-          channel={activeChannel}
-          initialDate={plannerState.dateStr}
-          initialFile={plannerState.file}
-          prefill={plannerState.prefill}
-          onClose={() =>
-            setPlannerState({
-              open: false,
-              dateStr: plannerState.dateStr,
-              prefill: null,
-            })
-          }
-          onCreated={async () => {
-            await loadChannelWork();
-            notify('success', 'ตั้งเวลาลงคลิปเรียบร้อย');
-          }}
-        />
+        <Suspense fallback={null}>
+          <ContentPlannerModal
+            channel={activeChannel}
+            initialDate={plannerState.dateStr}
+            initialFile={plannerState.file}
+            prefill={plannerState.prefill}
+            onClose={() =>
+              setPlannerState({
+                open: false,
+                dateStr: plannerState.dateStr,
+                prefill: null,
+              })
+            }
+            onCreated={async () => {
+              await loadChannelWork();
+              notify('success', 'ตั้งเวลาลงคลิปเรียบร้อย');
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

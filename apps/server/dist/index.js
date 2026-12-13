@@ -53,6 +53,12 @@ const app = createApp({
             catch {
                 // ignore
             }
+            try {
+                storage.close();
+            }
+            catch {
+                // ignore
+            }
             process.exit(1);
         });
     },
@@ -78,6 +84,10 @@ function shutdown() {
             db.close();
         }
         catch { }
+        try {
+            storage.close();
+        }
+        catch { }
         process.exit(0);
     }, 18_000);
     forceTimer.unref();
@@ -85,6 +95,10 @@ function shutdown() {
         server.close(() => {
             try {
                 db.close();
+            }
+            catch { }
+            try {
+                storage.close();
             }
             catch { }
             clearTimeout(forceTimer);

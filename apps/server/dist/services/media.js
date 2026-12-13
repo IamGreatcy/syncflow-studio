@@ -3,28 +3,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
-export async function checkFfmpegAvailability() {
-    let ffmpegVer = null;
-    let ffprobeVer = null;
-    try {
-        const { stdout } = await execFileAsync('ffmpeg', ['-version'], {
-            timeout: 5000,
-        });
-        ffmpegVer = stdout.split(/\r?\n/)[0]?.trim() || 'available';
+const FFMPEG_CACHE_TTL_MS = 10 * 60_000;
+let ffmpegCache = null;
+let ffmpegInFlight = null;
+export async function checkFfmpegAvailability(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && ffmpegCache && ffmpegCache.expiresAt > now) {
+        return ffmpegCache.value;
     }
-    catch {
-        ffmpegVer = null;
+    if (!forceRefresh && ffmpegInFlight) {
+        return ffmpegInFlight;
     }
-    try {
-        const { stdout } = await execFileAsync('ffprobe', ['-version'], {
-            timeout: 5000,
-        });
-        ffprobeVer = stdout.split(/\r?\n/)[0]?.trim() || 'available';
-    }
-    catch {
-        ffprobeVer = null;
-    }
-    return { ffmpeg: ffmpegVer, ffprobe: ffprobeVer };
+    ffmpegInFlight = (async () => {
+        const [ffmpegVer, ffprobeVer] = await Promise.all([
+            execFileAsync('ffmpeg', ['-version'], { timeout: 5000 })
+                .then(({ stdout }) => stdout.split(/\r?\n/)[0]?.trim() || 'available')
+                .catch(() => null),
+            execFileAsync('ffprobe', ['-version'], { timeout: 5000 })
+                .then(({ stdout }) => stdout.split(/\r?\n/)[0]?.trim() || 'available')
+                .catch(() => null),
+        ]);
+        const value = { ffmpeg: ffmpegVer, ffprobe: ffprobeVer };
+        ffmpegCache = {
+            expiresAt: Date.now() + FFMPEG_CACHE_TTL_MS,
+            value,
+        };
+        return value;
+    })().finally(() => {
+        ffmpegInFlight = null;
+    });
+    return ffmpegInFlight;
 }
 /**
  * Reads top-level ISO BMFF (MP4/MOV) boxes to verify whether `moov` appears before `mdat`
@@ -152,38 +160,46 @@ export async function probeVideo(filePath) {
 export async function extractThumbnails(filePath, thumbDir, durationSec) {
     fs.mkdirSync(thumbDir, { recursive: true });
     const fractions = [0.05, 0.25, 0.5, 0.75];
-    const created = [];
-    for (let i = 0; i < fractions.length; i++) {
-        const seekSec = Math.max(0, Math.min(Math.max(0, durationSec - 0.2), durationSec * fractions[i]));
-        const outFile = path.join(thumbDir, `thumb_${i}.jpg`);
-        try {
-            await execFileAsync('ffmpeg', [
-                '-y',
-                '-nostdin',
-                '-hide_banner',
-                '-loglevel',
-                'error',
-                '-threads',
-                '1',
-                '-ss',
-                seekSec.toFixed(2),
-                '-i',
-                filePath,
-                '-frames:v',
-                '1',
-                '-q:v',
-                '3',
-                outFile,
-            ], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
-            if (fs.existsSync(outFile)) {
-                created.push(`thumb_${i}.jpg`);
+    const slots = new Array(fractions.length).fill(null);
+    let nextIdx = 0;
+    const runWorker = async () => {
+        while (nextIdx < fractions.length) {
+            const i = nextIdx++;
+            const seekSec = Math.max(0, Math.min(Math.max(0, durationSec - 0.2), durationSec * fractions[i]));
+            const outName = `thumb_${i}.jpg`;
+            const outFile = path.join(thumbDir, outName);
+            try {
+                await execFileAsync('ffmpeg', [
+                    '-y',
+                    '-nostdin',
+                    '-hide_banner',
+                    '-loglevel',
+                    'error',
+                    '-threads',
+                    '1',
+                    '-ss',
+                    seekSec.toFixed(2),
+                    '-i',
+                    filePath,
+                    '-frames:v',
+                    '1',
+                    '-vf',
+                    "scale='min(640,iw)':-2",
+                    '-q:v',
+                    '3',
+                    outFile,
+                ], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+                if (fs.existsSync(outFile)) {
+                    slots[i] = outName;
+                }
+            }
+            catch {
+                // Continue trying remaining timestamps if one keyframe fails
             }
         }
-        catch {
-            // Continue trying remaining timestamps if one keyframe fails
-        }
-    }
-    return created;
+    };
+    await Promise.all([runWorker(), runWorker()]);
+    return slots.filter((name) => name !== null);
 }
 export function resolveFfmpegThreadBudget() {
     const raw = Number.parseInt(process.env.FFMPEG_THREADS || '', 10);

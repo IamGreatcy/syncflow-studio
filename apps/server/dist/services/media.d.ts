@@ -1,5 +1,5 @@
 import type { MediaProbeInfo } from '@clipflow/shared';
-export declare function checkFfmpegAvailability(): Promise<{
+export declare function checkFfmpegAvailability(forceRefresh?: boolean): Promise<{
     ffmpeg: string | null;
     ffprobe: string | null;
 }>;

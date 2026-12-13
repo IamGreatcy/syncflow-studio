@@ -29,6 +29,7 @@ export class StorageService {
   readonly uploadsDir: string;
   readonly thumbnailsDir: string;
   private readonly coverVideoBuilds = new Map<string, Promise<string>>();
+  private r2Cache: { signature: string; client: S3Client; agent: https.Agent } | null = null;
 
   constructor(baseDataDir?: string) {
     this.dataDir = baseDataDir || path.resolve(process.cwd(), 'data');
@@ -47,18 +48,66 @@ export class StorageService {
     ) {
       return null;
     }
-    return new S3Client({
+    const signature = [
+      settings.r2AccountId,
+      settings.r2AccessKeyId,
+      settings.r2SecretAccessKey,
+      settings.r2BucketName,
+    ].join('\u0000');
+
+    if (this.r2Cache && this.r2Cache.signature === signature) {
+      return this.r2Cache.client;
+    }
+
+    if (this.r2Cache) {
+      try {
+        this.r2Cache.client.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      try {
+        this.r2Cache.agent.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.r2Cache = null;
+    }
+
+    // Node 24 OpenSSL can hit TLS 1.3 alert 40 against Cloudflare R2 S3 endpoints
+    const agent = new https.Agent({
+      maxVersion: 'TLSv1.2',
+      keepAlive: true,
+      maxSockets: 16,
+    });
+    const client = new S3Client({
       region: 'auto',
       endpoint: `https://${settings.r2AccountId}.r2.cloudflarestorage.com`,
       credentials: {
         accessKeyId: settings.r2AccessKeyId,
         secretAccessKey: settings.r2SecretAccessKey,
       },
-      // Node 24 OpenSSL can hit TLS 1.3 alert 40 against Cloudflare R2 S3 endpoints
       requestHandler: new NodeHttpHandler({
-        httpsAgent: new https.Agent({ maxVersion: 'TLSv1.2' }),
+        httpsAgent: agent,
       }),
     });
+    this.r2Cache = { signature, client, agent };
+    return client;
+  }
+
+  close(): void {
+    if (this.r2Cache) {
+      try {
+        this.r2Cache.client.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      try {
+        this.r2Cache.agent.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.r2Cache = null;
+    }
   }
 
   resolveLocalPath(storageKey: string): string {
@@ -78,38 +127,41 @@ export class StorageService {
     mimeType: string;
     stream: Readable;
     settings: AppSettingsFull;
+    skipR2?: boolean;
   }): Promise<SavedObjectResult> {
     const ext = path.extname(params.originalFilename || '.mp4') || '.mp4';
-    const safeBase = path
-      .basename(params.originalFilename || 'video', ext)
-      .replace(/[^a-zA-Z0-9_-]+/g, '_')
-      .slice(0, 48);
+    const safeBase =
+      path.basename(params.originalFilename || 'video', ext)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .slice(0, 48);
     const storageKey = `${params.assetId}_${safeBase}${ext.toLowerCase()}`;
     const localPath = this.resolveLocalPath(storageKey);
 
     await pipeline(params.stream, fs.createWriteStream(localPath));
     const stat = await fs.promises.stat(localPath);
 
-    const r2 = this.createR2Client(params.settings);
-    if (r2 && params.settings.r2BucketName) {
-      const upload = new Upload({
-        client: r2,
-        params: {
-          Bucket: params.settings.r2BucketName,
-          Key: storageKey,
-          Body: fs.createReadStream(localPath),
-          ContentType: params.mimeType || 'video/mp4',
-        },
-      });
-      await upload.done();
-      const base = params.settings.r2PublicBaseUrl.replace(/\/+$/, '');
-      return {
-        storageProvider: 'R2',
-        storageKey,
-        localPath,
-        publicUrl: base ? `${base}/${storageKey}` : null,
-        sizeBytes: stat.size,
-      };
+    if (!params.skipR2) {
+      const r2 = this.createR2Client(params.settings);
+      if (r2 && params.settings.r2BucketName) {
+        const upload = new Upload({
+          client: r2,
+          params: {
+            Bucket: params.settings.r2BucketName,
+            Key: storageKey,
+            Body: fs.createReadStream(localPath),
+            ContentType: params.mimeType || 'video/mp4',
+          },
+        });
+        await upload.done();
+        const base = params.settings.r2PublicBaseUrl.replace(/\/+$/, '');
+        return {
+          storageProvider: 'R2',
+          storageKey,
+          localPath,
+          publicUrl: base ? `${base}/${storageKey}` : null,
+          sizeBytes: stat.size,
+        };
+      }
     }
 
     return {
@@ -126,7 +178,7 @@ export class StorageService {
     storageKey: string;
     mimeType: string;
     settings: AppSettingsFull;
-  }): Promise<{ publicUrl: string | null; sizeBytes: number }> {
+  }): Promise<{ storageProvider: 'LOCAL' | 'R2'; publicUrl: string | null; sizeBytes: number }> {
     const stat = await fs.promises.stat(params.localPath);
     const r2 = this.createR2Client(params.settings);
     if (r2 && params.settings.r2BucketName) {
@@ -142,11 +194,12 @@ export class StorageService {
       await upload.done();
       const base = params.settings.r2PublicBaseUrl.replace(/\/+$/, '');
       return {
+        storageProvider: 'R2',
         publicUrl: base ? `${base}/${params.storageKey}` : null,
         sizeBytes: stat.size,
       };
     }
-    return { publicUrl: null, sizeBytes: stat.size };
+    return { storageProvider: 'LOCAL', publicUrl: null, sizeBytes: stat.size };
   }
 
   async ensureLocalFile(
@@ -344,10 +397,48 @@ export class StorageService {
     }
   }
 
-  async pruneOldCoverCache(maxAgeDays = 7): Promise<number> {
+  async evictLocalFileOnly(storageKey: string): Promise<boolean> {
+    if (!storageKey) return false;
+    const localPath = this.resolveLocalPath(storageKey);
+    if (!fs.existsSync(localPath)) return false;
+    try {
+      await fs.promises.unlink(localPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async pruneOrphanUploads(
+    knownStorageKeys: Set<string>,
+    minAgeMs = 60 * 60_000
+  ): Promise<number> {
+    if (!fs.existsSync(this.uploadsDir)) return 0;
+    const cutoffMs = Date.now() - Math.max(0, minAgeMs);
+    let removed = 0;
+    for (const entry of await fs.promises.readdir(this.uploadsDir, {
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile()) continue;
+      if (knownStorageKeys.has(entry.name)) continue;
+      const full = path.join(this.uploadsDir, entry.name);
+      try {
+        const st = await fs.promises.stat(full);
+        if (st.mtimeMs < cutoffMs) {
+          await fs.promises.unlink(full);
+          removed++;
+        }
+      } catch {
+        // Ignore concurrent delete
+      }
+    }
+    return removed;
+  }
+
+  async pruneOldCoverCache(maxAgeDays = 1): Promise<number> {
     const cacheDir = path.join(this.uploadsDir, '_cover_cache');
     if (!fs.existsSync(cacheDir)) return 0;
-    const cutoff = Date.now() - Math.max(1, maxAgeDays) * 24 * 60 * 60_000;
+    const cutoff = Date.now() - Math.max(0.05, maxAgeDays) * 24 * 60 * 60_000;
     let removed = 0;
     for (const entry of await fs.promises.readdir(cacheDir, { withFileTypes: true })) {
       if (!entry.isFile()) continue;

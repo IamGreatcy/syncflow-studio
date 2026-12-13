@@ -9,6 +9,7 @@ export declare function generateMetadataDeterministic(params: {
     templates: MetadataTemplate[];
     probe?: MediaProbeInfo;
 }): PlatformMetadataMap;
+export declare function clearGeminiModelCooldownsForTest(): void;
 export declare function generateMetadataWithAI(params: {
     brief: MasterBrief;
     formats: ContentFormat[];

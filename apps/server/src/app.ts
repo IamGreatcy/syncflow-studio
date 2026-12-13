@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
+import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import Busboy from 'busboy';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getCookie, setCookie } from 'hono/cookie';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -259,9 +260,64 @@ export function createApp(params: {
   const SESSION_COOKIE = 'sf_session';
   const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
+  function pruneTransientMaps() {
+    const now = Date.now();
+    const maxAgeMs = 15 * 60_000;
+    for (const [k, v] of oauthStates) {
+      if (now - v.createdAt > maxAgeMs) oauthStates.delete(k);
+    }
+    for (const [k, v] of pendingMetaSessions) {
+      if (now - v.createdAt > maxAgeMs) pendingMetaSessions.delete(k);
+    }
+    for (const [k, v] of loginAttempts) {
+      if (v.resetAt <= now) loginAttempts.delete(k);
+    }
+  }
+
+  function jsonWithEtag(
+    c: { req: { header: (name: string) => string | undefined } },
+    payload: unknown
+  ): Response {
+    const json = JSON.stringify(payload);
+    const hash = createHash('sha1').update(json).digest('hex').slice(0, 16);
+    const etag = `W/"${hash}"`;
+    const ifNoneMatch = c.req.header('if-none-match');
+    if (ifNoneMatch && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+    return new Response(json, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        ETag: etag,
+        'Cache-Control': 'no-cache',
+      },
+    });
+  }
+
   function sessionTokenFor(passcode: string): string {
     return createHmac('sha256', passcode).update('syncflow-session-v1').digest('hex');
   }
+
+  const compressMiddleware = compress();
+  app.use('*', async (c, next) => {
+    const p = c.req.path;
+    if (
+      /^\/api\/media\/[^/]+\/(?:stream|thumbnail\/\d+|custom-cover)$/.test(p) ||
+      /^\/api\/integrations\/synccut\/episodes\/[^/]+\/cover$/.test(p) ||
+      p === '/api/admin/export-db'
+    ) {
+      await next();
+      return;
+    }
+    return compressMiddleware(c, next);
+  });
 
   app.use(
     '/api/*',
@@ -386,33 +442,12 @@ export function createApp(params: {
 
   app.get('/api/health', async (c) => {
     const tools = await checkFfmpegAvailability();
-    const channels = db.listChannels();
-    const jobs = db.listJobs();
+    const stats = db.getHealthStats();
     return c.json({
       ok: true,
       timestamp: new Date().toISOString(),
       tools,
-      stats: {
-        channels: channels.length,
-        totalJobs: jobs.length,
-        activeJobs: jobs.filter(
-          (j) => !['PUBLISHED', 'FAILED', 'CANCELLED'].includes(j.status)
-        ).length,
-        queuedJobs: jobs.filter((j) =>
-          [
-            'QUEUED',
-            'PREUPLOADING',
-            'PREWARMING',
-            'READY_TO_PUBLISH',
-            'PUBLISHING',
-          ].includes(j.status)
-        ).length,
-        nativeScheduledJobs: jobs.filter((j) => j.status === 'NATIVE_SCHEDULED')
-          .length,
-        publishedJobs: jobs.filter((j) => j.status === 'PUBLISHED').length,
-        failedJobs: jobs.filter((j) => j.status === 'FAILED').length,
-        cancelledJobs: jobs.filter((j) => j.status === 'CANCELLED').length,
-      },
+      stats,
       schedulerLastTickAt: scheduler.lastTickAt,
     });
   });
@@ -554,6 +589,7 @@ export function createApp(params: {
       customRedirect || `${baseUrl}/api/oauth/${account.platform.toLowerCase()}/callback`;
     const state = randomBytes(16).toString('hex');
 
+    pruneTransientMaps();
     oauthStates.set(state, {
       accountId: account.id,
       platform: account.platform,
@@ -803,6 +839,7 @@ export function createApp(params: {
         }
 
         if (pages.length > 1 && !parsed.data.selectedPageId) {
+          pruneTransientMaps();
           const sessionId = randomBytes(12).toString('hex');
           pendingMetaSessions.set(sessionId, {
             accountId: account.id,
@@ -1128,6 +1165,7 @@ export function createApp(params: {
             mimeType,
             stream: fileStream,
             settings,
+            skipR2: true,
           });
         });
 
@@ -1158,25 +1196,37 @@ export function createApp(params: {
         incomingStream.pipe(bb);
       });
 
-      const probe = await probeVideo(uploadResult.saved.localPath);
-      const detection = detectRecommendedFormats(probe);
       const thumbDir = storage.resolveThumbnailDir(assetId);
-      const thumbFiles = await extractThumbnails(
-        uploadResult.saved.localPath,
-        thumbDir,
-        probe.durationSec
-      );
+      const [syncRes, mediaMeta] = await Promise.all([
+        storage.syncLocalFileToStorage({
+          localPath: uploadResult.saved.localPath,
+          storageKey: uploadResult.saved.storageKey,
+          mimeType: uploadResult.mimeType,
+          settings,
+        }),
+        (async () => {
+          const probe = await probeVideo(uploadResult.saved.localPath);
+          const detection = detectRecommendedFormats(probe);
+          const thumbFiles = await extractThumbnails(
+            uploadResult.saved.localPath,
+            thumbDir,
+            probe.durationSec
+          );
+          return { probe, detection, thumbFiles };
+        })(),
+      ]);
+      const { probe, detection, thumbFiles } = mediaMeta;
 
       const asset = db.createMediaAsset({
         id: assetId,
         channelId: uploadResult.channelId,
         originalFilename: uploadResult.originalFilename,
-        storageProvider: uploadResult.saved.storageProvider,
+        storageProvider: syncRes.storageProvider,
         storageKey: uploadResult.saved.storageKey,
-        publicUrl: uploadResult.saved.publicUrl,
+        publicUrl: syncRes.publicUrl,
         thumbnailPaths: thumbFiles,
         mimeType: uploadResult.mimeType,
-        fileSizeBytes: uploadResult.saved.sizeBytes,
+        fileSizeBytes: syncRes.sizeBytes,
         probe,
         orientation: detection.orientation,
         clipCategory: detection.clipCategory,
@@ -1526,7 +1576,7 @@ export function createApp(params: {
     const channelId = c.req.query('channelId');
     const fromDate = c.req.query('fromDate');
     const toDate = c.req.query('toDate');
-    return c.json({
+    return jsonWithEtag(c, {
       contents: db.listContents({
         channelId: channelId || undefined,
         fromDate: fromDate || undefined,
@@ -1862,7 +1912,7 @@ export function createApp(params: {
     const status = c.req.query('status') as
       | import('@clipflow/shared').JobStatus
       | undefined;
-    return c.json({
+    return jsonWithEtag(c, {
       jobs: db.listJobs({
         channelId: channelId || undefined,
         status: status || undefined,
@@ -2410,6 +2460,7 @@ export function createApp(params: {
               mimeType,
               stream: fileStream,
               settings,
+              skipR2: true,
             });
           }
         });
@@ -2449,26 +2500,35 @@ export function createApp(params: {
         incomingStream.pipe(bb);
       });
 
-      const probe = await probeVideo(parsedUpload.videoSaved.localPath);
-      const detection = detectRecommendedFormats(probe);
       const thumbDir = storage.resolveThumbnailDir(assetId);
-      const thumbFiles = await extractThumbnails(
-        parsedUpload.videoSaved.localPath,
-        thumbDir,
-        probe.durationSec
-      );
-
-      let customCoverKey: string | null = null;
-      let customCoverPublicUrl: string | null = null;
-      if (parsedUpload.hasCover && fs.existsSync(tmpCoverPath)) {
-        const cov = await storage.saveCustomCoverFromPath({
-          assetId,
-          sourceFilePath: tmpCoverPath,
+      const [syncRes, mediaMeta, coverRes] = await Promise.all([
+        storage.syncLocalFileToStorage({
+          localPath: parsedUpload.videoSaved.localPath,
+          storageKey: parsedUpload.videoSaved.storageKey,
+          mimeType: parsedUpload.mimeType,
           settings,
-        });
-        customCoverKey = cov.customCoverKey;
-        customCoverPublicUrl = cov.customCoverPublicUrl;
-      }
+        }),
+        (async () => {
+          const probe = await probeVideo(parsedUpload.videoSaved.localPath);
+          const detection = detectRecommendedFormats(probe);
+          const thumbFiles = await extractThumbnails(
+            parsedUpload.videoSaved.localPath,
+            thumbDir,
+            probe.durationSec
+          );
+          return { probe, detection, thumbFiles };
+        })(),
+        parsedUpload.hasCover && fs.existsSync(tmpCoverPath)
+          ? storage.saveCustomCoverFromPath({
+              assetId,
+              sourceFilePath: tmpCoverPath,
+              settings,
+            })
+          : Promise.resolve(null),
+      ]);
+      const { probe, detection, thumbFiles } = mediaMeta;
+      const customCoverKey = coverRes?.customCoverKey ?? null;
+      const customCoverPublicUrl = coverRes?.customCoverPublicUrl ?? null;
 
       const manifest = parsedUpload.manifestRaw
         ? (JSON.parse(parsedUpload.manifestRaw) as {
@@ -2561,9 +2621,9 @@ export function createApp(params: {
         id: assetId,
         channelId: parsedUpload.channelId,
         originalFilename: parsedUpload.originalFilename,
-        storageProvider: parsedUpload.videoSaved.storageProvider,
+        storageProvider: syncRes.storageProvider,
         storageKey: parsedUpload.videoSaved.storageKey,
-        publicUrl: parsedUpload.videoSaved.publicUrl,
+        publicUrl: syncRes.publicUrl,
         thumbnailPaths: thumbFiles,
         customCoverKey,
         customCoverPublicUrl,
@@ -2581,7 +2641,7 @@ export function createApp(params: {
           ...(parsedUpload.subtitlesVtt ? { subtitlesVtt: parsedUpload.subtitlesVtt } : {}),
         },
         mimeType: parsedUpload.mimeType,
-        fileSizeBytes: parsedUpload.videoSaved.sizeBytes,
+        fileSizeBytes: syncRes.sizeBytes,
         probe,
         orientation: detection.orientation,
         clipCategory: detection.clipCategory,
@@ -2708,17 +2768,28 @@ export function createApp(params: {
     try {
       const escaped = tmpSnapPath.replace(/'/g, "''");
       db.sqlite.exec(`VACUUM INTO '${escaped}';`);
-      const buf = await fs.promises.readFile(tmpSnapPath);
+      const stat = await fs.promises.stat(tmpSnapPath);
       const dateStr = new Date().toISOString().slice(0, 10);
-      return new Response(buf, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Disposition': `attachment; filename="syncflow-backup-${dateStr}.sqlite"`,
-        },
-      });
-    } finally {
+      const fileStream = fs.createReadStream(tmpSnapPath);
+      const cleanup = () => {
+        fs.promises.unlink(tmpSnapPath).catch(() => {});
+      };
+      fileStream.once('close', cleanup);
+      fileStream.once('error', cleanup);
+      return new Response(
+        Readable.toWeb(fileStream) as unknown as ReadableStream,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(stat.size),
+            'Content-Disposition': `attachment; filename="syncflow-backup-${dateStr}.sqlite"`,
+          },
+        }
+      );
+    } catch (err) {
       await fs.promises.unlink(tmpSnapPath).catch(() => {});
+      throw err;
     }
   });
 
@@ -2801,27 +2872,49 @@ export function createApp(params: {
 
   if (params.webDistDir && fs.existsSync(params.webDistDir)) {
     const distDir = path.resolve(params.webDistDir);
+    const indexTarget = path.join(distDir, 'index.html');
+    const staticCache = new Map<
+      string,
+      { buf: Buffer; mime: string; immutable: boolean }
+    >();
+
     app.get('*', async (c) => {
       if (c.req.path.startsWith('/api/')) {
         return c.json({ error: 'Not found' }, 404);
       }
-      const rel = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
+      const rel =
+        c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
       const candidate = path.resolve(distDir, rel);
-      const isSafe = candidate.startsWith(distDir);
-      const target =
-        isSafe && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
-          ? candidate
-          : path.join(distDir, 'index.html');
+      const isSafe =
+        candidate === distDir || candidate.startsWith(distDir + path.sep);
+      const isExactFile =
+        isSafe && fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+      const target = isExactFile ? candidate : indexTarget;
 
-      if (!fs.existsSync(target)) {
-        return c.text('Not found', 404);
+      let cached = staticCache.get(target);
+      if (!cached) {
+        if (!fs.existsSync(target)) {
+          return c.text('Not found', 404);
+        }
+        const ext = path.extname(target).toLowerCase();
+        const buf = await fs.promises.readFile(target);
+        const relFromDist = path.relative(distDir, target).replace(/\\/g, '/');
+        const immutable = isExactFile && relFromDist.startsWith('assets/');
+        cached = {
+          buf,
+          mime: MIME_BY_EXT[ext] || 'application/octet-stream',
+          immutable,
+        };
+        staticCache.set(target, cached);
       }
-      const ext = path.extname(target).toLowerCase();
-      const buf = await fs.promises.readFile(target);
-      return new Response(buf, {
+
+      return new Response(new Uint8Array(cached.buf), {
         status: 200,
         headers: {
-          'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream',
+          'Content-Type': cached.mime,
+          'Cache-Control': cached.immutable
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache, must-revalidate',
         },
       });
     });
