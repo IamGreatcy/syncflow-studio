@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Copy, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import {
   buildThailandScheduleRulesForAccounts,
+  buildUsEasternScheduleRulesForAccounts,
   type ClipTypeFilter,
   type ScheduleRule,
 } from '@clipflow/shared';
@@ -107,7 +108,25 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
         tempId: `th-${r.socialAccountId}-${r.dayOfWeek}-${r.clipType}-${idx}`,
       }))
     );
-    onNotify?.('success', 'โหลดเวลาแนะนำแล้ว (กดบันทึกเพื่อยืนยัน)');
+    onNotify?.('success', 'โหลดเวลาแนะนำ (ไทย) แล้ว (กดบันทึกเพื่อยืนยัน)');
+  }
+
+  function applyUsEasternOptimalPreset() {
+    const generated = buildUsEasternScheduleRulesForAccounts(
+      channel.accounts,
+      channel.timezone || 'Asia/Bangkok'
+    );
+    setRules(
+      generated.map((r, idx) => ({
+        ...r,
+        tempId: `us-${r.socialAccountId}-${r.dayOfWeek}-${r.clipType}-${idx}`,
+      }))
+    );
+    setShowClipTypeFilter(true);
+    onNotify?.(
+      'success',
+      `โหลดเวลาแนะนำ US Eastern (แปลงเป็น ${channel.timezone || 'Asia/Bangkok'}) แล้ว (กดบันทึกเพื่อยืนยัน)`
+    );
   }
 
   async function handleSave() {
@@ -145,7 +164,15 @@ export function ScheduleMatrixView({ channel, onNotify }: Props) {
             className="apple-btn-secondary"
           >
             <Sparkles className="h-3.5 w-3.5 text-apple-blue" />
-            เวลาแนะนำ
+            เวลาแนะนำ (ไทย)
+          </button>
+          <button
+            type="button"
+            onClick={applyUsEasternOptimalPreset}
+            className="apple-btn-secondary"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+            เวลาแนะนำ (US)
           </button>
           <button
             type="button"

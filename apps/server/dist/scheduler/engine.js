@@ -494,7 +494,7 @@ export class SchedulerEngine {
         }
         return refreshed;
     }
-    async buildContext(job) {
+    async buildContext(job, now = new Date()) {
         const accountData = this.db.getAccountWithSecrets(job.socialAccountId);
         if (!accountData) {
             throw new Error(`ไม่พบบัญชีโซเชียล ${job.socialAccountId}`);
@@ -609,6 +609,7 @@ export class SchedulerEngine {
                 job.metadataSnapshot = snap;
             },
             settings,
+            now,
             log: (level, stage, message, details) => {
                 this.db.addJobLog(job.id, level, stage, message, details ?? null);
             },
@@ -620,7 +621,7 @@ export class SchedulerEngine {
         }
         const initialStatus = job.status;
         try {
-            const ctx = await this.buildContext(job);
+            const ctx = await this.buildContext(job, now);
             const scheduledMs = new Date(job.scheduledAt).getTime();
             const isDueToPublish = forcePublishNow || now.getTime() >= scheduledMs;
             // Handle Unified API mode

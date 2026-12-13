@@ -36,6 +36,7 @@ import { FacebookReelDuplicateError, type ClipFlowDb } from './db/database.js';
 import { seedDefaultChannelData } from './db/seed.js';
 import type { StorageService } from './services/storage.js';
 import {
+  autoFaststartRemuxIfNeeded,
   checkFfmpegAvailability,
   extractThumbnails,
   optimizeVideoForPlatforms,
@@ -1294,25 +1295,25 @@ export function createApp(params: {
       });
 
       const thumbDir = storage.resolveThumbnailDir(assetId);
-      const [syncRes, mediaMeta] = await Promise.all([
+      const initialProbe = await probeVideo(uploadResult.saved.localPath);
+      const { probe } = await autoFaststartRemuxIfNeeded(
+        uploadResult.saved.localPath,
+        initialProbe
+      );
+      const detection = detectRecommendedFormats(probe);
+      const [syncRes, thumbFiles] = await Promise.all([
         storage.syncLocalFileToStorage({
           localPath: uploadResult.saved.localPath,
           storageKey: uploadResult.saved.storageKey,
           mimeType: uploadResult.mimeType,
           settings,
         }),
-        (async () => {
-          const probe = await probeVideo(uploadResult.saved.localPath);
-          const detection = detectRecommendedFormats(probe);
-          const thumbFiles = await extractThumbnails(
-            uploadResult.saved.localPath,
-            thumbDir,
-            probe.durationSec
-          );
-          return { probe, detection, thumbFiles };
-        })(),
+        extractThumbnails(
+          uploadResult.saved.localPath,
+          thumbDir,
+          probe.durationSec
+        ),
       ]);
-      const { probe, detection, thumbFiles } = mediaMeta;
 
       const asset = db.createMediaAsset({
         id: assetId,
@@ -2714,23 +2715,24 @@ export function createApp(params: {
       });
 
       const thumbDir = storage.resolveThumbnailDir(assetId);
-      const [syncRes, mediaMeta, coverRes] = await Promise.all([
+      const initialProbe = await probeVideo(parsedUpload.videoSaved.localPath);
+      const { probe } = await autoFaststartRemuxIfNeeded(
+        parsedUpload.videoSaved.localPath,
+        initialProbe
+      );
+      const detection = detectRecommendedFormats(probe);
+      const [syncRes, thumbFiles, coverRes] = await Promise.all([
         storage.syncLocalFileToStorage({
           localPath: parsedUpload.videoSaved.localPath,
           storageKey: parsedUpload.videoSaved.storageKey,
           mimeType: parsedUpload.mimeType,
           settings,
         }),
-        (async () => {
-          const probe = await probeVideo(parsedUpload.videoSaved.localPath);
-          const detection = detectRecommendedFormats(probe);
-          const thumbFiles = await extractThumbnails(
-            parsedUpload.videoSaved.localPath,
-            thumbDir,
-            probe.durationSec
-          );
-          return { probe, detection, thumbFiles };
-        })(),
+        extractThumbnails(
+          parsedUpload.videoSaved.localPath,
+          thumbDir,
+          probe.durationSec
+        ),
         parsedUpload.hasCover && fs.existsSync(tmpCoverPath)
           ? storage.saveCustomCoverFromPath({
               assetId,
@@ -2739,7 +2741,6 @@ export function createApp(params: {
             })
           : Promise.resolve(null),
       ]);
-      const { probe, detection, thumbFiles } = mediaMeta;
       const customCoverKey = coverRes?.customCoverKey ?? null;
       const customCoverPublicUrl = coverRes?.customCoverPublicUrl ?? null;
 

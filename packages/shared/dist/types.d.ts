@@ -203,6 +203,11 @@ export interface YouTubeMetadata {
     notifySubscribers: boolean;
     containsSyntheticMedia?: boolean;
     thumbnailIndex?: number;
+    defaultLanguage?: 'th' | 'en';
+    localizations?: Record<string, {
+        title: string;
+        description: string;
+    }>;
 }
 export interface TikTokMetadata {
     caption: string;

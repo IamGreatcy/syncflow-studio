@@ -504,3 +504,124 @@ export function buildThailandScheduleRulesForAccounts(
   }
   return rules;
 }
+
+/**
+ * US Eastern (America/New_York) prime-time posting windows per platform & day of week (0=Sun..6=Sat),
+ * tuned for international / English documentary & short-form monetization.
+ */
+export const US_EASTERN_OPTIMAL_SCHEDULE: Record<
+  Platform,
+  Record<number, { primary: string; long?: string }>
+> = {
+  YOUTUBE: {
+    0: { primary: '12:00', long: '10:00' },
+    1: { primary: '18:00', long: '15:00' },
+    2: { primary: '18:00', long: '11:00' },
+    3: { primary: '18:00', long: '15:00' },
+    4: { primary: '18:00', long: '11:00' },
+    5: { primary: '17:00', long: '15:00' },
+    6: { primary: '11:00', long: '10:00' },
+  },
+  FACEBOOK: {
+    0: { primary: '19:00', long: '13:00' },
+    1: { primary: '12:00', long: '13:00' },
+    2: { primary: '12:00', long: '19:00' },
+    3: { primary: '12:00', long: '13:00' },
+    4: { primary: '12:00', long: '19:00' },
+    5: { primary: '12:00', long: '13:00' },
+    6: { primary: '11:00', long: '12:00' },
+  },
+  TIKTOK: {
+    0: { primary: '19:00' },
+    1: { primary: '19:00' },
+    2: { primary: '21:00' },
+    3: { primary: '19:00' },
+    4: { primary: '21:00' },
+    5: { primary: '18:00' },
+    6: { primary: '19:00' },
+  },
+  INSTAGRAM: {
+    0: { primary: '11:00' },
+    1: { primary: '18:00' },
+    2: { primary: '11:00' },
+    3: { primary: '18:00' },
+    4: { primary: '11:00' },
+    5: { primary: '18:00' },
+    6: { primary: '12:00' },
+  },
+};
+
+function convertEasternSlotToTimezone(
+  dayOfWeek: number,
+  easternTime: string,
+  targetTimezone: string,
+  referenceNow: Date = new Date()
+): { dayOfWeek: number; localTime: string } {
+  if (targetTimezone === 'America/New_York') {
+    return { dayOfWeek, localTime: easternTime };
+  }
+  const todayStr = getLocalTodayDateStr('America/New_York', referenceNow);
+  const todayDow = getDayOfWeekFromDateStr(todayStr);
+  const deltaDays = (dayOfWeek - todayDow + 7) % 7;
+  const easternDateStr = addDaysToDateStr(todayStr, deltaDays);
+  const utcIso = zonedDateTimeToUtcIso(easternDateStr, easternTime, 'America/New_York');
+  const converted = getLocalDateTimeParts(new Date(utcIso), targetTimezone);
+  return {
+    dayOfWeek: getDayOfWeekFromDateStr(converted.dateStr),
+    localTime: converted.localTime,
+  };
+}
+
+/**
+ * Maps US Eastern Prime Time posting windows into the channel's configured IANA timezone.
+ */
+export function buildUsEasternScheduleRulesForAccounts(
+  accounts: Array<Pick<SocialAccount, 'id' | 'platform'>>,
+  targetTimezone = 'Asia/Bangkok',
+  referenceNow: Date = new Date()
+): Array<{
+  socialAccountId: string;
+  dayOfWeek: number;
+  clipType: 'ANY' | 'SHORT' | 'LONG';
+  slotOrder: number;
+  localTime: string;
+  isActive: boolean;
+}> {
+  const rules: Array<{
+    socialAccountId: string;
+    dayOfWeek: number;
+    clipType: 'ANY' | 'SHORT' | 'LONG';
+    slotOrder: number;
+    localTime: string;
+    isActive: boolean;
+  }> = [];
+
+  for (const acc of accounts) {
+    const byDay = US_EASTERN_OPTIMAL_SCHEDULE[acc.platform];
+    for (let day = 0; day <= 6; day++) {
+      const spec = byDay[day];
+      if (!spec) continue;
+      const mappedPrimary = convertEasternSlotToTimezone(day, spec.primary, targetTimezone, referenceNow);
+      rules.push({
+        socialAccountId: acc.id,
+        dayOfWeek: mappedPrimary.dayOfWeek,
+        clipType: 'ANY',
+        slotOrder: 1,
+        localTime: mappedPrimary.localTime,
+        isActive: true,
+      });
+      if (spec.long) {
+        const mappedLong = convertEasternSlotToTimezone(day, spec.long, targetTimezone, referenceNow);
+        rules.push({
+          socialAccountId: acc.id,
+          dayOfWeek: mappedLong.dayOfWeek,
+          clipType: 'LONG',
+          slotOrder: 2,
+          localTime: mappedLong.localTime,
+          isActive: true,
+        });
+      }
+    }
+  }
+  return rules;
+}

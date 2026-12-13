@@ -96,7 +96,8 @@ export class YouTubeAdapter {
     }
     async preUploadSchedule(ctx) {
         const meta = ctx.job.metadataSnapshot;
-        const isFuture = new Date(ctx.job.scheduledAt).getTime() > Date.now() + 60_000;
+        const nowMs = (ctx.now ?? new Date()).getTime();
+        const isFuture = new Date(ctx.job.scheduledAt).getTime() > nowMs + 60_000;
         if (ctx.account.connectionMode === 'SIMULATION') {
             ctx.log('INFO', 'YT_RESUMABLE_INIT', `[Simulation] เริ่ม YouTube Resumable Upload (${ctx.job.format})`, {
                 title: meta.title,
@@ -133,12 +134,29 @@ export class YouTubeAdapter {
             }
         }
         const stat = await fs.promises.stat(uploadFilePath);
+        const cleanLocalizations = meta.localizations && typeof meta.localizations === 'object'
+            ? Object.fromEntries(Object.entries(meta.localizations)
+                .filter(([lang, entry]) => typeof lang === 'string' &&
+                lang.trim().length > 0 &&
+                entry &&
+                typeof entry.title === 'string' &&
+                entry.title.trim().length > 0)
+                .map(([lang, entry]) => [
+                lang.trim(),
+                {
+                    title: entry.title.trim().slice(0, 100),
+                    description: String(entry.description ?? '').trim().slice(0, 4950),
+                },
+            ]))
+            : undefined;
+        const hasLocalizations = Boolean(cleanLocalizations) && Object.keys(cleanLocalizations).length > 0;
         const bodyPayload = {
             snippet: {
                 title: meta.title,
                 description: meta.description,
                 tags: meta.tags ?? [],
                 categoryId: meta.categoryId || '22',
+                ...(meta.defaultLanguage ? { defaultLanguage: meta.defaultLanguage } : {}),
             },
             status: isFuture
                 ? {
@@ -152,9 +170,11 @@ export class YouTubeAdapter {
                     selfDeclaredMadeForKids: Boolean(meta.madeForKids),
                     containsSyntheticMedia: Boolean(meta.containsSyntheticMedia),
                 },
+            ...(hasLocalizations ? { localizations: cleanLocalizations } : {}),
         };
+        const parts = hasLocalizations ? 'snippet,status,localizations' : 'snippet,status';
         const notify = meta.notifySubscribers !== false ? 'true' : 'false';
-        const initResumable = (token) => fetch(`https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=${notify}`, {
+        const initResumable = (token) => fetch(`https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=${parts}&notifySubscribers=${notify}`, {
             method: 'POST',
             headers: {
                 Authorization: `Bearer ${token}`,

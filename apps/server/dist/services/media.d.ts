@@ -21,6 +21,14 @@ export declare function optimizeVideoForPlatforms(inputPath: string, outputPath:
     outputPath: string;
     probe: MediaProbeInfo;
 }>;
+/**
+ * Losslessly moves the moov atom to the start of already-compliant H.264/AAC MP4 uploads
+ * when `hasFaststartMoov === false`, eliminating manual optimization clicks.
+ */
+export declare function autoFaststartRemuxIfNeeded(filePath: string, probe: MediaProbeInfo): Promise<{
+    remuxed: boolean;
+    probe: MediaProbeInfo;
+}>;
 export declare function normalizeCoverImage(inputPath: string, outputJpegPath: string): Promise<{
     outputPath: string;
     sizeBytes: number;

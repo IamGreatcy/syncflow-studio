@@ -672,6 +672,7 @@ export function generateMetadataDeterministic(params) {
                 templateTags: safeTemplateTags,
                 isShort: true,
             });
+            const ytDefaultLanguage = brief.language === 'th' ? 'th' : 'en';
             result.YOUTUBE_SHORTS = {
                 title,
                 description,
@@ -682,6 +683,7 @@ export function generateMetadataDeterministic(params) {
                 notifySubscribers: true,
                 containsSyntheticMedia: isSynthetic,
                 thumbnailIndex: 0,
+                defaultLanguage: ytDefaultLanguage,
             };
         }
         if (format === 'YOUTUBE_LONG') {
@@ -730,6 +732,7 @@ export function generateMetadataDeterministic(params) {
                 templateTags: safeTemplateTags,
                 isShort: false,
             });
+            const ytDefaultLanguageLong = brief.language === 'th' ? 'th' : 'en';
             result.YOUTUBE_LONG = {
                 title,
                 description,
@@ -740,6 +743,7 @@ export function generateMetadataDeterministic(params) {
                 notifySubscribers: true,
                 containsSyntheticMedia: isSynthetic,
                 thumbnailIndex: 0,
+                defaultLanguage: ytDefaultLanguageLong,
             };
         }
         if (format === 'TIKTOK') {
@@ -893,7 +897,24 @@ function sanitizeAiPlatformMetadata(raw, fallback, formats, brief) {
             const categoryId = typeof obj.categoryId === 'string' && /^\d{1,2}$/.test(obj.categoryId.trim())
                 ? obj.categoryId.trim()
                 : base.categoryId;
-            out[format] = { ...base, title, description, tags, categoryId };
+            const defaultLanguage = base.defaultLanguage ?? (brief?.language === 'th' ? 'th' : 'en');
+            const localizations = brief?.language === 'bilingual' && hasThaiScript(`${brief.topic} ${brief.hook} ${brief.summary}`)
+                ? {
+                    th: {
+                        title: clampString(cleanNoAngleBrackets(brief.hook || brief.topic), format === 'YOUTUBE_SHORTS' ? 56 : 75),
+                        description: truncateUtf8Bytes(cleanNoAngleBrackets([brief.hook, brief.summary].filter(Boolean).join('\n\n')), format === 'YOUTUBE_SHORTS' ? 1800 : 4950),
+                    },
+                }
+                : base.localizations;
+            out[format] = {
+                ...base,
+                title,
+                description,
+                tags,
+                categoryId,
+                defaultLanguage,
+                ...(localizations ? { localizations } : {}),
+            };
         }
         if (format === 'TIKTOK' && fallback.TIKTOK) {
             const base = fallback.TIKTOK;

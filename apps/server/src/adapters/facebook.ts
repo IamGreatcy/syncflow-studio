@@ -153,7 +153,8 @@ export class FacebookAdapter implements PlatformAdapter {
 
   async preUploadSchedule(ctx: AdapterContext): Promise<PreUploadResult> {
     const targetMs = new Date(ctx.job.scheduledAt).getTime();
-    const diffMin = (targetMs - Date.now()) / 60_000;
+    const nowMs = (ctx.now ?? new Date()).getTime();
+    const diffMin = (targetMs - nowMs) / 60_000;
     const isReels = ctx.job.format === 'FACEBOOK_REELS';
     const maxNativeDays = isReels ? 29 : 180;
     const useNativeSchedule = diffMin >= 10 && diffMin <= maxNativeDays * 1440;

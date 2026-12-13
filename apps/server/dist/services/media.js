@@ -329,6 +329,33 @@ export async function optimizeVideoForPlatforms(inputPath, outputPath, probe) {
         throw formatFfmpegError(err, 'Video optimization');
     }
 }
+/**
+ * Losslessly moves the moov atom to the start of already-compliant H.264/AAC MP4 uploads
+ * when `hasFaststartMoov === false`, eliminating manual optimization clicks.
+ */
+export async function autoFaststartRemuxIfNeeded(filePath, probe) {
+    if (probe.hasFaststartMoov !== false) {
+        return { remuxed: false, probe };
+    }
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.faststart.tmp.mp4`;
+    const plan = buildOptimizeFfmpegArgs(filePath, tmpPath, probe);
+    if (plan.action !== 'REMUX_FASTSTART') {
+        return { remuxed: false, probe };
+    }
+    try {
+        await execFileAsync('ffmpeg', plan.args, {
+            timeout: 120_000,
+            maxBuffer: 10 * 1024 * 1024,
+        });
+        fs.renameSync(tmpPath, filePath);
+        const newProbe = await probeVideo(filePath);
+        return { remuxed: true, probe: newProbe };
+    }
+    catch {
+        fs.rmSync(tmpPath, { force: true });
+        return { remuxed: false, probe };
+    }
+}
 export async function normalizeCoverImage(inputPath, outputJpegPath) {
     fs.mkdirSync(path.dirname(outputJpegPath), { recursive: true });
     await execFileAsync('ffmpeg', [

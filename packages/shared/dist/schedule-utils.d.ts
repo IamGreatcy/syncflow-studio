@@ -50,4 +50,23 @@ export declare function buildThailandScheduleRulesForAccounts(accounts: Array<Pi
     localTime: string;
     isActive: boolean;
 }>;
+/**
+ * US Eastern (America/New_York) prime-time posting windows per platform & day of week (0=Sun..6=Sat),
+ * tuned for international / English documentary & short-form monetization.
+ */
+export declare const US_EASTERN_OPTIMAL_SCHEDULE: Record<Platform, Record<number, {
+    primary: string;
+    long?: string;
+}>>;
+/**
+ * Maps US Eastern Prime Time posting windows into the channel's configured IANA timezone.
+ */
+export declare function buildUsEasternScheduleRulesForAccounts(accounts: Array<Pick<SocialAccount, 'id' | 'platform'>>, targetTimezone?: string, referenceNow?: Date): Array<{
+    socialAccountId: string;
+    dayOfWeek: number;
+    clipType: 'ANY' | 'SHORT' | 'LONG';
+    slotOrder: number;
+    localTime: string;
+    isActive: boolean;
+}>;
 //# sourceMappingURL=schedule-utils.d.ts.map

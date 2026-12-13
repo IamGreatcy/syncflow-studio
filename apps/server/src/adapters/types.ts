@@ -28,6 +28,7 @@ export interface AdapterContext {
   getCoverVideoPath?: () => Promise<string>;
   onContainerCreated?: (containerId: string, createdAtIso: string) => void;
   settings: AppSettingsFull;
+  now?: Date;
   log: AdapterLogFn;
 }
 
