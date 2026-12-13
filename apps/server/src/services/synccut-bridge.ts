@@ -9,6 +9,7 @@ import {
   validateFormatMetadata,
   validateVideoCompatibility,
   type MasterBrief,
+  type MetadataLanguage,
   type SyncCutEpisodeSummary,
   type SyncCutImportResponse,
   type ValidationIssue,
@@ -424,8 +425,9 @@ export async function importSyncCutEpisode(params: {
   channelId: string;
   episodeId: string;
   exportId?: string;
+  language?: MetadataLanguage;
 }): Promise<SyncCutImportResponse> {
-  const { db, storage, dataDir, channelId, episodeId, exportId } = params;
+  const { db, storage, dataDir, channelId, episodeId, exportId, language } = params;
   if (!dataDir || !fs.existsSync(path.join(dataDir, 'studio.sqlite'))) {
     throw new Error('ไม่พบฐานข้อมูล SyncCut Studio (studio.sqlite)');
   }
@@ -520,6 +522,9 @@ export async function importSyncCutEpisode(params: {
   });
 
   const brief = extractBriefFromSyncCutEpisode(episode, bestExp, episodes);
+  if (language) {
+    brief.language = language;
+  }
   const templates = db.listTemplates(channelId);
   const gen = await generateMetadataWithAI({
     brief,

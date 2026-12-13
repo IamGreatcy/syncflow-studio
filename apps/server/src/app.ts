@@ -12,6 +12,7 @@ import { Readable } from 'node:stream';
 import { z } from 'zod';
 import {
   CONTENT_FORMATS,
+  METADATA_LANGUAGES,
   PLATFORMS,
   computePrewarmIso,
   detectRecommendedFormats,
@@ -24,6 +25,7 @@ import {
   zonedDateTimeToUtcIso,
   type ContentFormat,
   type MasterBrief,
+  type MetadataLanguage,
   type Platform,
   type PlatformMetadataMap,
   type ValidationIssue,
@@ -174,7 +176,11 @@ export function createApp(params: {
   async function ensureMediaVideoAnalysis(
     assetInput: import('@clipflow/shared').MediaAsset,
     settings: ReturnType<ClipFlowDb['getSettingsFull']>,
-    options?: { force?: boolean; hintLanguage?: 'th' | 'en' | 'bilingual' }
+    options?: {
+      force?: boolean;
+      hintLanguage?: MetadataLanguage;
+      outputLanguage?: MetadataLanguage;
+    }
   ): Promise<{
     asset: import('@clipflow/shared').MediaAsset;
     analysis: import('@clipflow/shared').VideoAnalysisResult | null;
@@ -225,6 +231,7 @@ export function createApp(params: {
         coverPath,
         originalFilename: asset.originalFilename,
         hintLanguage: options?.hintLanguage,
+        outputLanguage: options?.outputLanguage,
         settings,
       });
       if (!analysis) {
@@ -569,6 +576,7 @@ export function createApp(params: {
           'STORY',
         ])
         .optional(),
+      defaultLanguage: z.enum(METADATA_LANGUAGES).optional(),
       seedDefaults: z.boolean().optional(),
     });
     const parsed = schema.safeParse(body);
@@ -596,6 +604,12 @@ export function createApp(params: {
   app.patch('/api/channels/:id', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json();
+    if (
+      body.defaultLanguage !== undefined &&
+      !METADATA_LANGUAGES.includes(body.defaultLanguage)
+    ) {
+      return c.json({ error: 'Invalid defaultLanguage' }, 400);
+    }
     const updated = db.updateChannel(id, body);
     if (!updated) return c.json({ error: 'Channel not found' }, 404);
     return c.json({ channel: updated });
@@ -1565,7 +1579,8 @@ export function createApp(params: {
 
     const schema = z.object({
       force: z.boolean().optional(),
-      hintLanguage: z.enum(['th', 'en', 'bilingual']).optional(),
+      hintLanguage: z.enum(METADATA_LANGUAGES).optional(),
+      outputLanguage: z.enum(METADATA_LANGUAGES).optional(),
     });
     const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
@@ -1576,6 +1591,7 @@ export function createApp(params: {
     const res = await ensureMediaVideoAnalysis(asset, settings, {
       force: Boolean(parsed.data.force),
       hintLanguage: parsed.data.hintLanguage,
+      outputLanguage: parsed.data.outputLanguage,
     });
     return c.json(res);
   });
@@ -1585,6 +1601,7 @@ export function createApp(params: {
     const schema = z.object({
       channelId: z.string().min(1),
       mediaAssetId: z.string().optional(),
+      lockLanguage: z.boolean().optional(),
       formats: z.array(z.enum(CONTENT_FORMATS)).min(1),
       brief: z.object({
         topic: z.string().default(''),
@@ -1648,20 +1665,25 @@ export function createApp(params: {
     ) {
       const analyzed = await ensureMediaVideoAnalysis(asset, settings, {
         hintLanguage: effectiveBrief.language,
+        outputLanguage: parsed.data.lockLanguage
+          ? effectiveBrief.language
+          : undefined,
       });
       if (analyzed.analysis) {
         videoAnalysis = analyzed.analysis;
         effectiveBrief = mergeBriefWithVideoAnalysis(
           effectiveBrief,
           analyzed.analysis,
-          asset.originalFilename
+          asset.originalFilename,
+          { preserveLanguage: Boolean(parsed.data.lockLanguage) }
         );
       }
     } else if (asset && videoAnalysis && !effectiveBrief.visualSummary) {
       effectiveBrief = mergeBriefWithVideoAnalysis(
         effectiveBrief,
         videoAnalysis,
-        asset.originalFilename
+        asset.originalFilename,
+        { preserveLanguage: Boolean(parsed.data.lockLanguage) }
       );
     }
 
@@ -2435,6 +2457,7 @@ export function createApp(params: {
       channelId: z.string().min(1),
       episodeId: z.string().min(1),
       exportId: z.string().optional(),
+      language: z.enum(METADATA_LANGUAGES).optional(),
     });
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
@@ -2454,6 +2477,7 @@ export function createApp(params: {
           channelId: parsed.data.channelId,
           episodeId: parsed.data.episodeId,
           exportId: parsed.data.exportId,
+          language: parsed.data.language,
         });
         return c.json(result, 201);
       }
@@ -2472,15 +2496,17 @@ export function createApp(params: {
         .replace(/\.[^.]+$/, '')
         .replace(/[_-]+/g, ' ')
         .trim();
+      const channelDefaultLang: MetadataLanguage =
+        db.getChannel(parsed.data.channelId)?.defaultLanguage ?? 'th';
 
-      const brief: MasterBrief = asset.sourceMeta?.brief ?? {
+      const baseBrief: MasterBrief = asset.sourceMeta?.brief ?? {
         topic: cleanTitle || 'คลิปจาก SyncCut Studio',
         hook: cleanTitle || 'คลิปจาก SyncCut Studio',
         summary: cleanTitle || 'คลิปจาก SyncCut Studio',
         keyPoints: [],
         cta: '',
         coreHashtags: [],
-        language: 'th',
+        language: channelDefaultLang,
         tone: 'FRIENDLY',
         visualStyle: asset.sourceMeta?.visualStyle,
         isSyntheticMedia: requiresRealisticAiDisclosure(
@@ -2489,6 +2515,9 @@ export function createApp(params: {
         ),
         coverTimestampMs: Math.round((asset.sourceMeta?.coverTimeSec ?? 0) * 1000),
       };
+      const brief: MasterBrief = parsed.data.language
+        ? { ...baseBrief, language: parsed.data.language }
+        : baseBrief;
 
       const templates = db.listTemplates(parsed.data.channelId);
       const gen = await generateMetadataWithAI({
@@ -2562,6 +2591,7 @@ export function createApp(params: {
         channelId: string;
         createDraft: boolean;
         targetDate: string;
+        language?: MetadataLanguage;
         manifestRaw: string;
         subtitlesSrt: string;
         subtitlesVtt: string;
@@ -2578,6 +2608,7 @@ export function createApp(params: {
         let channelId = '';
         let createDraft = true;
         let targetDate = new Date().toISOString().slice(0, 10);
+        let language: MetadataLanguage | undefined;
         let manifestRaw = '';
         let subtitlesSrt = '';
         let subtitlesVtt = '';
@@ -2594,6 +2625,11 @@ export function createApp(params: {
           else if (name === 'createDraft') createDraft = val !== 'false';
           else if (name === 'targetDate' && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
             targetDate = val;
+          } else if (
+            name === 'language' &&
+            (METADATA_LANGUAGES as readonly string[]).includes(val)
+          ) {
+            language = val as MetadataLanguage;
           } else if (name === 'manifest') {
             manifestRaw = val;
           } else if (name === 'subtitlesSrt') {
@@ -2660,6 +2696,7 @@ export function createApp(params: {
               channelId,
               createDraft,
               targetDate,
+              language,
               manifestRaw,
               subtitlesSrt,
               subtitlesVtt,
@@ -2755,6 +2792,11 @@ export function createApp(params: {
           ? manifest.requiresRealisticAiDisclosure
           : requiresRealisticAiDisclosure(manifest.visualStyle, true);
 
+      const explicitLanguage: MetadataLanguage | undefined =
+        parsedUpload.language || manifest.language;
+      const channelDefaultLanguage: MetadataLanguage =
+        db.getChannel(parsedUpload.channelId)?.defaultLanguage ?? 'th';
+
       let brief: MasterBrief = {
         topic:
           manifest.content?.topic ||
@@ -2771,7 +2813,7 @@ export function createApp(params: {
         coreHashtags: (manifest.content?.keywords ?? []).map((k) =>
           k.startsWith('#') ? k : `#${k}`
         ),
-        language: manifest.language ?? 'th',
+        language: explicitLanguage ?? channelDefaultLanguage,
         tone: manifest.tone ?? 'FRIENDLY',
         series: manifest.series?.trim() || undefined,
         episodeNumber:
@@ -2809,13 +2851,15 @@ export function createApp(params: {
           coverPath: localCoverPath,
           originalFilename: parsedUpload.originalFilename,
           hintLanguage: brief.language,
+          outputLanguage: explicitLanguage,
           settings,
         });
         if (videoAnalysis) {
           brief = mergeBriefWithVideoAnalysis(
             brief,
             videoAnalysis,
-            parsedUpload.originalFilename
+            parsedUpload.originalFilename,
+            { preserveLanguage: Boolean(explicitLanguage) }
           );
         }
       }

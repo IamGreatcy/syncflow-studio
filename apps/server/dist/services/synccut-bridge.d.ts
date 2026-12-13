@@ -1,4 +1,4 @@
-import { type MasterBrief, type SyncCutEpisodeSummary, type SyncCutImportResponse } from '@clipflow/shared';
+import { type MasterBrief, type MetadataLanguage, type SyncCutEpisodeSummary, type SyncCutImportResponse } from '@clipflow/shared';
 import type { ClipFlowDb } from '../db/database.js';
 import type { StorageService } from './storage.js';
 interface SyncCutShot {
@@ -80,6 +80,7 @@ export declare function importSyncCutEpisode(params: {
     channelId: string;
     episodeId: string;
     exportId?: string;
+    language?: MetadataLanguage;
 }): Promise<SyncCutImportResponse>;
 export {};
 //# sourceMappingURL=synccut-bridge.d.ts.map

@@ -7,6 +7,7 @@ import type {
   JobStatus,
   MasterBrief,
   MediaAsset,
+  MetadataLanguage,
   MetadataTemplate,
   MetaDiscoveredPage,
   PlatformMetadataMap,
@@ -113,6 +114,7 @@ export const api = {
     timezone?: string;
     description?: string;
     defaultTone?: ToneStyle;
+    defaultLanguage?: MetadataLanguage;
   }) =>
     req<{ channel: ChannelWithAccounts }>('/api/channels', {
       method: 'POST',
@@ -301,7 +303,11 @@ export const api = {
 
   analyzeMedia: (
     id: string,
-    options?: { force?: boolean; hintLanguage?: 'th' | 'en' | 'bilingual' }
+    options?: {
+      force?: boolean;
+      hintLanguage?: MetadataLanguage;
+      outputLanguage?: MetadataLanguage;
+    }
   ) =>
     req<{
       asset: MediaAsset;
@@ -314,6 +320,7 @@ export const api = {
   generateMetadata: (payload: {
     channelId: string;
     mediaAssetId?: string;
+    lockLanguage?: boolean;
     formats: ContentFormat[];
     brief: MasterBrief;
   }) =>
@@ -372,6 +379,7 @@ export const api = {
     channelId: string;
     episodeId: string;
     exportId?: string;
+    language?: MetadataLanguage;
   }) =>
     req<SyncCutImportResponse>('/api/integrations/synccut/import-episode', {
       method: 'POST',
@@ -398,6 +406,7 @@ export const api = {
       topic?: string;
       hook?: string;
       summary?: string;
+      language?: MetadataLanguage;
       createDraft?: boolean;
     },
     onProgress?: (pct: number) => void
@@ -413,7 +422,7 @@ export const api = {
 
       const manifest = {
         projectTitle: topic,
-        language: 'th',
+        language: params.language ?? 'th',
         tone: 'FRIENDLY',
         content: {
           topic,
@@ -428,6 +437,9 @@ export const api = {
       const form = new FormData();
       form.append('channelId', params.channelId);
       form.append('createDraft', params.createDraft ? 'true' : 'false');
+      if (params.language) {
+        form.append('language', params.language);
+      }
       form.append('manifest', JSON.stringify(manifest));
       form.append('video', params.video);
       if (params.cover) {

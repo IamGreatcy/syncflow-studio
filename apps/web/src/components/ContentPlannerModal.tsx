@@ -29,6 +29,7 @@ import {
   type InstagramReelsMetadata,
   type MasterBrief,
   type MediaAsset,
+  type MetadataLanguage,
   type PlatformMetadataMap,
   type ResolvedSlot,
   type SyncCutEpisodeSummary,
@@ -121,6 +122,7 @@ export function ContentPlannerModal({
   const [uploadingCover, setUploadingCover] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const userEditedTopicRef = useRef(false);
+  const userSelectedLanguageRef = useRef(Boolean(prefill?.brief?.language));
 
   const [targets, setTargets] = useState<TargetDraft[]>([]);
   const [brief, setBrief] = useState<MasterBrief>(
@@ -131,7 +133,7 @@ export function ContentPlannerModal({
       keyPoints: [],
       cta: '',
       coreHashtags: [],
-      language: 'th',
+      language: channel.defaultLanguage ?? 'th',
       tone: channel.defaultTone || 'FRIENDLY',
       timestampsText: '',
     }
@@ -339,7 +341,10 @@ export function ContentPlannerModal({
         canReplaceTopic || prev.coreHashtags.length === 0
           ? analysis.suggestedHashtags
           : prev.coreHashtags,
-      language: canReplaceTopic ? analysis.detectedLanguage : prev.language,
+      language:
+        !userSelectedLanguageRef.current && canReplaceTopic
+          ? analysis.detectedLanguage
+          : prev.language,
       tone: canReplaceTopic ? analysis.tone : prev.tone,
       isSyntheticMedia: analysis.isSyntheticMedia,
     }));
@@ -355,13 +360,19 @@ export function ContentPlannerModal({
   async function runVideoAnalysis(
     assetId: string,
     force = false,
-    fallbackFilename?: string
+    fallbackFilename?: string,
+    explicitLang?: MetadataLanguage
   ) {
     setAnalyzingVideo(true);
     try {
+      const targetLang = explicitLang ?? brief.language;
+      const shouldSpecifyOutput = Boolean(
+        explicitLang || userSelectedLanguageRef.current
+      );
       const res = await api.analyzeMedia(assetId, {
         force,
-        hintLanguage: brief.language,
+        hintLanguage: targetLang,
+        outputLanguage: shouldSpecifyOutput ? targetLang : undefined,
       });
       if (res.asset) {
         setAsset(res.asset);
@@ -452,6 +463,9 @@ export function ContentPlannerModal({
         channelId: channel.id,
         episodeId: ep.episodeId,
         exportId: ep.exportId ?? undefined,
+        language: userSelectedLanguageRef.current
+          ? brief.language
+          : channel.defaultLanguage,
       });
       setAsset(res.asset);
       setBrief(res.brief);
@@ -469,7 +483,9 @@ export function ContentPlannerModal({
 
   async function handleGenerateMetadata(
     advanceToStep2 = true,
-    onlyFormats?: ContentFormat[]
+    onlyFormats?: ContentFormat[],
+    overrideLanguage?: MetadataLanguage,
+    forceLockLanguage = false
   ) {
     const targetFormats =
       onlyFormats && onlyFormats.length > 0 ? onlyFormats : enabledFormats;
@@ -477,8 +493,14 @@ export function ContentPlannerModal({
     setGenerating(true);
     setErrorMsg(null);
     try {
+      const effectiveLanguage = overrideLanguage ?? brief.language;
+      const shouldLockLanguage =
+        forceLockLanguage ||
+        Boolean(overrideLanguage) ||
+        userSelectedLanguageRef.current;
       const parsedBrief: MasterBrief = {
         ...brief,
+        language: effectiveLanguage,
         keyPoints: keyPointsText
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -492,14 +514,21 @@ export function ContentPlannerModal({
       const res = await api.generateMetadata({
         channelId: channel.id,
         mediaAssetId: asset?.id,
+        lockLanguage: shouldLockLanguage,
         formats: targetFormats,
         brief: parsedBrief,
       });
       setPlatformMeta((prev) => ({ ...prev, ...res.metadata }));
       if (res.resolvedBrief) {
-        const nextBrief = userEditedTopicRef.current
-          ? { ...res.resolvedBrief, topic: parsedBrief.topic }
-          : res.resolvedBrief;
+        const nextBrief: MasterBrief = {
+          ...res.resolvedBrief,
+          topic: userEditedTopicRef.current
+            ? parsedBrief.topic
+            : res.resolvedBrief.topic,
+          language: shouldLockLanguage
+            ? parsedBrief.language
+            : res.resolvedBrief.language,
+        };
         setBrief(nextBrief);
         setKeyPointsText((nextBrief.keyPoints ?? []).join('\n'));
         setHashtagsText((nextBrief.coreHashtags ?? []).join(' '));
@@ -518,6 +547,18 @@ export function ContentPlannerModal({
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setGenerating(false);
+    }
+  }
+
+  function handleSelectLanguage(
+    nextLang: MetadataLanguage,
+    autoRegenerateInStep2 = false
+  ) {
+    if (generating) return;
+    userSelectedLanguageRef.current = true;
+    setBrief((b) => ({ ...b, language: nextLang }));
+    if (autoRegenerateInStep2 && enabledFormats.length > 0) {
+      void handleGenerateMetadata(false, undefined, nextLang, true);
     }
   }
 
@@ -1094,14 +1135,12 @@ export function ContentPlannerModal({
                   </InsetRow>
                   <InsetRow className="flex items-center justify-between gap-3">
                     <span className="text-[12px] font-medium text-apple-secondary">
-                      ภาษา
+                      ภาษาชื่อคลิปและคำอธิบาย
                     </span>
-                    <SegmentedControl
+                    <SegmentedControl<MetadataLanguage>
                       size="sm"
                       value={brief.language}
-                      onChange={(val) =>
-                        setBrief((b) => ({ ...b, language: val }))
-                      }
+                      onChange={(val) => handleSelectLanguage(val, false)}
                       options={[
                         { value: 'th', label: 'ไทย' },
                         { value: 'en', label: 'English' },
@@ -1455,6 +1494,21 @@ export function ContentPlannerModal({
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11.5px] font-medium text-apple-secondary">
+                      ภาษา:
+                    </span>
+                    <SegmentedControl<MetadataLanguage>
+                      size="sm"
+                      value={brief.language}
+                      onChange={(val) => handleSelectLanguage(val, true)}
+                      options={[
+                        { value: 'th', label: 'ไทย' },
+                        { value: 'en', label: 'EN' },
+                        { value: 'bilingual', label: 'ไทย+EN' },
+                      ]}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => void copyActivePlatformText()}

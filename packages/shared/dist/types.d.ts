@@ -8,6 +8,8 @@ export declare const PUBLISH_STRATEGIES: readonly ["NATIVE_PREUPLOAD", "JIT_PUBL
 export type PublishStrategy = (typeof PUBLISH_STRATEGIES)[number];
 export declare const JOB_STATUSES: readonly ["DRAFT", "QUEUED", "PREUPLOADING", "NATIVE_SCHEDULED", "PREWARMING", "READY_TO_PUBLISH", "PUBLISHING", "UPLOADED", "PROCESSING", "PUBLISH_REQUESTED", "UNKNOWN", "PUBLISHED", "FAILED", "CANCELLED"];
 export type JobStatus = (typeof JOB_STATUSES)[number];
+export declare const METADATA_LANGUAGES: readonly ["th", "en", "bilingual"];
+export type MetadataLanguage = (typeof METADATA_LANGUAGES)[number];
 export type ClipCategory = 'SHORT' | 'LONG';
 export type ClipTypeFilter = 'ANY' | 'SHORT' | 'LONG';
 export type Orientation = 'VERTICAL' | 'SQUARE' | 'HORIZONTAL';
@@ -20,6 +22,7 @@ export interface Channel {
     timezone: string;
     description: string;
     defaultTone: ToneStyle;
+    defaultLanguage: MetadataLanguage;
     createdAt: string;
     updatedAt: string;
 }
@@ -104,7 +107,7 @@ export interface VideoAnalysisResult {
     model: string;
     frameCount: number;
     hasAudio: boolean;
-    detectedLanguage: 'th' | 'en' | 'bilingual';
+    detectedLanguage: MetadataLanguage;
     topic: string;
     hook: string;
     summary: string;
@@ -158,7 +161,7 @@ export interface MasterBrief {
     keyPoints: string[];
     cta: string;
     coreHashtags: string[];
-    language: 'th' | 'en' | 'bilingual';
+    language: MetadataLanguage;
     tone: ToneStyle;
     series?: string;
     episodeNumber?: number;

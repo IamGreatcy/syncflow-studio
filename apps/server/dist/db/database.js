@@ -147,6 +147,7 @@ export class ClipFlowDb {
         timezone TEXT NOT NULL DEFAULT 'Asia/Bangkok',
         description TEXT NOT NULL DEFAULT '',
         default_tone TEXT NOT NULL DEFAULT 'FRIENDLY',
+        default_language TEXT NOT NULL DEFAULT 'th',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -278,6 +279,10 @@ export class ClipFlowDb {
       CREATE INDEX IF NOT EXISTS idx_media_channel_created ON media_assets(channel_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_logs_job ON job_logs(job_id, created_at);
     `);
+        const channelCols = plainList(this.sqlite.prepare('PRAGMA table_info(channels)').all()).map((c) => c.name);
+        if (!channelCols.includes('default_language')) {
+            this.sqlite.exec("ALTER TABLE channels ADD COLUMN default_language TEXT NOT NULL DEFAULT 'th';");
+        }
         const cols = plainList(this.sqlite.prepare('PRAGMA table_info(media_assets)').all()).map((c) => c.name);
         if (!cols.includes('custom_cover_key')) {
             this.sqlite.exec('ALTER TABLE media_assets ADD COLUMN custom_cover_key TEXT;');
@@ -363,9 +368,9 @@ export class ClipFlowDb {
             ? `${baseSlug}-${id.slice(-4)}`
             : baseSlug;
         this.sqlite
-            .prepare(`INSERT INTO channels (id, name, slug, color, timezone, description, default_tone, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(id, input.name.trim(), slug, input.color ?? '#6366f1', input.timezone ?? 'Asia/Bangkok', input.description ?? '', input.defaultTone ?? 'FRIENDLY', now, now);
+            .prepare(`INSERT INTO channels (id, name, slug, color, timezone, description, default_tone, default_language, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(id, input.name.trim(), slug, input.color ?? '#6366f1', input.timezone ?? 'Asia/Bangkok', input.description ?? '', input.defaultTone ?? 'FRIENDLY', input.defaultLanguage ?? 'th', now, now);
         return this.getChannel(id);
     }
     updateChannel(id, patch) {
@@ -374,8 +379,8 @@ export class ClipFlowDb {
             return null;
         const now = new Date().toISOString();
         this.sqlite
-            .prepare(`UPDATE channels SET name = ?, color = ?, timezone = ?, description = ?, default_tone = ?, updated_at = ? WHERE id = ?`)
-            .run(patch.name ?? cur.name, patch.color ?? cur.color, patch.timezone ?? cur.timezone, patch.description ?? cur.description, patch.defaultTone ?? cur.defaultTone, now, id);
+            .prepare(`UPDATE channels SET name = ?, color = ?, timezone = ?, description = ?, default_tone = ?, default_language = ?, updated_at = ? WHERE id = ?`)
+            .run(patch.name ?? cur.name, patch.color ?? cur.color, patch.timezone ?? cur.timezone, patch.description ?? cur.description, patch.defaultTone ?? cur.defaultTone, patch.defaultLanguage ?? cur.defaultLanguage, now, id);
         return this.getChannel(id);
     }
     deleteChannel(id) {
@@ -391,6 +396,9 @@ export class ClipFlowDb {
             timezone: String(r.timezone),
             description: String(r.description ?? ''),
             defaultTone: r.default_tone ?? 'FRIENDLY',
+            defaultLanguage: r.default_language === 'en' || r.default_language === 'bilingual'
+                ? r.default_language
+                : 'th',
             createdAt: String(r.created_at),
             updatedAt: String(r.updated_at),
         };

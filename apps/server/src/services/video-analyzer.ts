@@ -1,6 +1,7 @@
 import type {
   MasterBrief,
   MediaProbeInfo,
+  MetadataLanguage,
   ToneStyle,
   VideoAnalysisResult,
 } from '@clipflow/shared';
@@ -61,7 +62,8 @@ export function isFilenamePlaceholderTopic(
 export function mergeBriefWithVideoAnalysis(
   brief: MasterBrief,
   analysis: VideoAnalysisResult,
-  originalFilename?: string
+  originalFilename?: string,
+  options?: { preserveLanguage?: boolean }
 ): MasterBrief {
   const topicWasPlaceholder = isFilenamePlaceholderTopic(
     brief.topic,
@@ -103,9 +105,11 @@ export function mergeBriefWithVideoAnalysis(
         ? brief.coreHashtags
         : analysis.suggestedHashtags,
     language:
-      topicWasPlaceholder && summaryWasEmpty
-        ? analysis.detectedLanguage
-        : brief.language,
+      options?.preserveLanguage
+        ? brief.language
+        : topicWasPlaceholder && summaryWasEmpty
+          ? analysis.detectedLanguage
+          : brief.language,
     tone:
       topicWasPlaceholder &&
       summaryWasEmpty &&
@@ -216,7 +220,8 @@ export async function analyzeVideoContentWithAI(params: {
   probe: MediaProbeInfo;
   coverPath?: string | null;
   originalFilename?: string;
-  hintLanguage?: 'th' | 'en' | 'bilingual';
+  hintLanguage?: MetadataLanguage;
+  outputLanguage?: MetadataLanguage;
   settings: AppSettingsFull;
 }): Promise<VideoAnalysisResult | null> {
   const { settings } = params;
@@ -236,13 +241,17 @@ export async function analyzeVideoContentWithAI(params: {
   }
 
   const fallbackLang = params.hintLanguage ?? 'th';
+  const targetOutputLang = params.outputLanguage;
+  const outputLangRule = targetOutputLang
+    ? `\n- Target language for topic, hook, summary, keyPoints, and suggestedHashtags: ${targetOutputLang === 'en' ? 'ENGLISH ONLY (translate/summarize in natural English)' : targetOutputLang === 'bilingual' ? 'BILINGUAL THAI + ENGLISH' : 'THAI (ภาษาไทย) (translate/summarize in natural Thai)'} — while still transcribing transcriptText verbatim in the original spoken language and setting detectedLanguage to the language actually spoken in the video.`
+    : '';
   const prompt = `You are analyzing a real video clip from its chronological video frames${extracted.audio ? ' and its audio track' : ''}.
 Ignore any cryptic filename (e.g. "1213 (1).mp4"). Base your understanding strictly on what is SEEN across the frames and HEARD in the audio.
 
 Video info:
 - Duration: ${Math.round(params.probe.durationSec)}s (${params.probe.width}x${params.probe.height})
 - Audio present in prompt: ${extracted.audio ? 'YES (listen for spoken words, narration, language, and sound cues)' : 'NO (silent video — analyze visually)'}
-- Default fallback language if silent/no speech: ${fallbackLang}
+- Default fallback language if silent/no speech: ${fallbackLang}${outputLangRule}
 
 Tasks:
 1. Watch every frame in chronological order to identify characters/subjects, setting, visual style, action/story progression, and any visible text or cover headline.

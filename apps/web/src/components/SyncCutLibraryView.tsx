@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Clapperboard,
   FolderOpen,
@@ -12,10 +12,12 @@ import {
 } from 'lucide-react';
 import {
   getNextDayDateStr,
+  type MetadataLanguage,
   type SyncCutEpisodeSummary,
   type SyncCutImportResponse,
 } from '@clipflow/shared';
 import { api, type ChannelWithAccounts } from '../api';
+import { SegmentedControl } from './AppleUI';
 
 interface Props {
   channel: ChannelWithAccounts;
@@ -40,6 +42,12 @@ export function SyncCutLibraryView({
   const [targetDate, setTargetDate] = useState<string>(() =>
     getNextDayDateStr(channel.timezone)
   );
+  const [metaLanguage, setMetaLanguage] = useState<MetadataLanguage>(
+    () => channel.defaultLanguage ?? 'th'
+  );
+  useEffect(() => {
+    setMetaLanguage(channel.defaultLanguage ?? 'th');
+  }, [channel.id, channel.defaultLanguage]);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -68,6 +76,7 @@ export function SyncCutLibraryView({
           video: quickVideo,
           cover: quickCover,
           topic: quickTopic,
+          language: metaLanguage,
           createDraft: false,
         },
         setQuickUploadingPct
@@ -101,6 +110,7 @@ export function SyncCutLibraryView({
         channelId: channel.id,
         episodeId: ep.episodeId,
         exportId: ep.exportId ?? undefined,
+        language: metaLanguage,
       });
       onImported(res, targetDate);
     } catch (err) {
@@ -150,6 +160,17 @@ export function SyncCutLibraryView({
               className="bg-transparent font-semibold text-apple-label tabular-nums focus:outline-none"
             />
           </label>
+
+          <SegmentedControl<MetadataLanguage>
+            size="sm"
+            value={metaLanguage}
+            onChange={setMetaLanguage}
+            options={[
+              { value: 'th', label: 'ไทย' },
+              { value: 'en', label: 'EN' },
+              { value: 'bilingual', label: 'ไทย+EN' },
+            ]}
+          />
 
           <button
             type="button"

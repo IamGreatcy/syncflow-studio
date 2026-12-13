@@ -86,6 +86,13 @@ const EDUCATION_TEMPLATE_HASHTAGS = new Set([
     '#เรื่องน่ารู้',
     '#สาระความรู้',
 ]);
+const SEEDED_THAI_TEMPLATE_FOOTERS = new Set([
+    '───────────────\nขอบคุณที่รับชมครับ มีคำถามคอมเมนต์ไว้ได้เลย',
+    'กดติดตามเพจไว้เพื่อไม่พลาดเรื่องราวน่ารู้ตอนใหม่ครับ',
+]);
+function hasThaiScript(str) {
+    return /[\u0E00-\u0E7F]/.test(str);
+}
 function deriveGenreFallbackHashtags(brief, genre) {
     const tags = [];
     if (brief.series?.trim()) {
@@ -93,6 +100,38 @@ function deriveGenreFallbackHashtags(brief, genre) {
         if (cleanSeries.length >= 2 && cleanSeries.length <= 28) {
             tags.push(`#${cleanSeries}`);
         }
+    }
+    if (brief.language === 'en') {
+        if (genre === 'HORROR_MYSTERY') {
+            tags.push('#HorrorStory', '#GhostStory', '#CreepyStory');
+            if (brief.visualStyle === 'stickman3d')
+                tags.push('#StickmanAnimation');
+        }
+        else if (genre === 'STORY_SERIES') {
+            tags.push('#ShortStory', '#Storytime');
+            if (brief.visualStyle === 'stickman3d')
+                tags.push('#StickmanAnimation');
+        }
+        else if (genre === 'EDUCATIONAL') {
+            tags.push('#DidYouKnow', '#FunFacts');
+        }
+        return tags;
+    }
+    if (brief.language === 'bilingual') {
+        if (genre === 'HORROR_MYSTERY') {
+            tags.push('#เรื่องผี', '#HorrorStory');
+            if (brief.visualStyle === 'stickman3d')
+                tags.push('#StickmanAnimation');
+        }
+        else if (genre === 'STORY_SERIES') {
+            tags.push('#เรื่องสั้น', '#ShortStory');
+            if (brief.visualStyle === 'stickman3d')
+                tags.push('#StickmanAnimation');
+        }
+        else if (genre === 'EDUCATIONAL') {
+            tags.push('#ความรู้รอบตัว', '#DidYouKnow');
+        }
+        return tags;
     }
     if (genre === 'HORROR_MYSTERY') {
         tags.push('#เรื่องเล่าสยองขวัญ', '#เรื่องผี', '#หอพักหลอน');
@@ -255,7 +294,10 @@ function formatEpMarker(brief) {
     const n = brief.episodeNumber;
     if (!Number.isInteger(n) || (n ?? 0) < 1)
         return '';
-    return brief.isFinale ? `EP.${n} (จบ)` : `EP.${n}`;
+    if (brief.isFinale) {
+        return brief.language === 'en' ? `EP.${n} (Finale)` : `EP.${n} (จบ)`;
+    }
+    return `EP.${n}`;
 }
 /**
  * Front-load the hook/keyword for maximum mobile CTR, then append a crisp EP marker
@@ -303,7 +345,67 @@ function pickContextualEngagementCta(topic, format, language, genre = 'GENERAL',
     }
     const nextEpLabel = Number.isInteger(episodeNumber) && (episodeNumber ?? 0) >= 1
         ? `EP.${episodeNumber + 1}`
-        : 'ตอนต่อไป';
+        : language === 'en'
+            ? 'the next episode'
+            : 'ตอนต่อไป';
+    if (language === 'en' && (genre === 'HORROR_MYSTERY' || genre === 'STORY_SERIES')) {
+        if (isFinale) {
+            const enFinalePool = {
+                YOUTUBE_SHORTS: [
+                    'Series finale! Binge from EP.1 on the channel and tell us if you saw that twist coming!',
+                    'Did the ending match your theory? Comment below and subscribe for the next story!',
+                ],
+                YOUTUBE_LONG: [
+                    'That wraps up the full series! Catch up from EP.1 on our channel and share your thoughts on the ending below.',
+                    'Did that finale surprise you? Subscribe so you never miss our next series.',
+                ],
+                TIKTOK: [
+                    'Series finale! Binge from EP.1 on our profile 👇',
+                    'Did you see that ending coming? Drop your reaction below 👇',
+                ],
+                INSTAGRAM_REELS: [
+                    'Finale is here! Save this Reel, rewatch from EP.1, and send it to a friend.',
+                    'What did you think of the ending? Tag a friend and follow for our next series!',
+                ],
+                FACEBOOK_REELS: [
+                    'Series finale! Watch from EP.1 on our page and tell us your take in the comments.',
+                    'Did the finale play out like you guessed? Share with a friend who loves stories!',
+                ],
+                FACEBOOK_VIDEO: [
+                    'Thank you for watching the complete series! Start from EP.1 on our page and discuss the ending below.',
+                ],
+            };
+            const pool = enFinalePool[format];
+            return pool[hash % pool.length];
+        }
+        const enStoryPool = {
+            YOUTUBE_SHORTS: [
+                `What would you do in this situation? Comment below and subscribe for ${nextEpLabel}!`,
+                `What do you think happens next? Drop your theory before ${nextEpLabel}!`,
+            ],
+            YOUTUBE_LONG: [
+                `How do you think this story unfolds? Share your theory in the comments and subscribe for ${nextEpLabel}.`,
+                `Notice any hidden clues? Let’s discuss before ${nextEpLabel} drops!`,
+            ],
+            TIKTOK: [
+                `What happens next? Drop your theory for ${nextEpLabel} 👇`,
+                `Would you have noticed that? Wait for ${nextEpLabel} 👇`,
+            ],
+            INSTAGRAM_REELS: [
+                `Save this for later and follow so you don’t miss ${nextEpLabel}!`,
+                `Send this to a friend and guess what happens in ${nextEpLabel}!`,
+            ],
+            FACEBOOK_REELS: [
+                `How do you think ${nextEpLabel} will play out? Comment below!`,
+                `Share with a friend and stay tuned for ${nextEpLabel}!`,
+            ],
+            FACEBOOK_VIDEO: [
+                `What are your predictions for ${nextEpLabel}? Join the discussion in the comments!`,
+            ],
+        };
+        const pool = enStoryPool[format];
+        return pool[hash % pool.length];
+    }
     if (language !== 'en' && (genre === 'HORROR_MYSTERY' || genre === 'STORY_SERIES')) {
         if (isFinale) {
             const finalePool = {
@@ -463,7 +565,8 @@ export function generateMetadataDeterministic(params) {
     const tplMap = new Map();
     for (const t of templates)
         tplMap.set(t.format, t);
-    const topic = brief.topic.trim() || 'คลิปใหม่ล่าสุด';
+    const topic = brief.topic.trim() ||
+        (brief.language === 'en' ? 'New Video' : 'คลิปใหม่ล่าสุด');
     const hook = brief.hook.trim() || topic;
     const summary = brief.summary.trim() || topic;
     const keyPoints = (brief.keyPoints ?? []).map((k) => k.trim()).filter(Boolean);
@@ -515,12 +618,23 @@ export function generateMetadataDeterministic(params) {
             customTemplateCta ||
             pickContextualEngagementCta(topic, format, brief.language, genre, brief.episodeNumber, brief.isFinale);
         const ytCategoryId = inferYouTubeCategoryId(brief, tpl);
-        const safeTemplateHashtags = isStoryLike
-            ? (tpl?.defaultHashtags ?? []).filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+        const tplHashtagsBase = brief.language === 'en'
+            ? (tpl?.defaultHashtags ?? []).filter((t) => !hasThaiScript(t))
             : (tpl?.defaultHashtags ?? []);
-        const safeTemplateTags = isStoryLike
-            ? (tpl?.defaultTags ?? []).filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+        const tplTagsBase = brief.language === 'en'
+            ? (tpl?.defaultTags ?? []).filter((t) => !hasThaiScript(t))
             : (tpl?.defaultTags ?? []);
+        const safeTemplateHashtags = isStoryLike
+            ? tplHashtagsBase.filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+            : tplHashtagsBase;
+        const safeTemplateTags = isStoryLike
+            ? tplTagsBase.filter((t) => !EDUCATION_TEMPLATE_HASHTAGS.has(normalizeHashtag(t).toLowerCase()))
+            : tplTagsBase;
+        const safeDescriptionFooter = tpl?.descriptionFooter &&
+            !(brief.language === 'en' &&
+                SEEDED_THAI_TEMPLATE_FOOTERS.has(tpl.descriptionFooter.trim()))
+            ? tpl.descriptionFooter
+            : '';
         if (format === 'YOUTUBE_SHORTS') {
             // Keep Shorts Title clean, high-CTR, and keyword front-loaded (<=55 chars) WITHOUT wasting
             // precious visible title characters on "#Shorts" — place #Shorts cleanly in description instead.
@@ -602,8 +716,8 @@ export function generateMetadataDeterministic(params) {
             parts.push(`💬 ${cta}`);
             if (sourcesBlock)
                 parts.push(sourcesBlock);
-            if (tpl?.descriptionFooter)
-                parts.push(tpl.descriptionFooter);
+            if (safeDescriptionFooter)
+                parts.push(safeDescriptionFooter);
             const hashLine = buildHashtagLine('YOUTUBE_LONG', briefHashtags, safeTemplateHashtags, genreFallbackTags, 3);
             if (hashLine)
                 parts.push(hashLine);
@@ -731,8 +845,8 @@ export function generateMetadataDeterministic(params) {
             parts.push(`💬 ${cta}`);
             if (sourcesBlock)
                 parts.push(sourcesBlock);
-            if (tpl?.descriptionFooter)
-                parts.push(tpl.descriptionFooter);
+            if (safeDescriptionFooter)
+                parts.push(safeDescriptionFooter);
             const hashLine = buildHashtagLine('FACEBOOK_VIDEO', briefHashtags, safeTemplateHashtags, genreFallbackTags, 4);
             if (hashLine)
                 parts.push(hashLine);
@@ -843,13 +957,22 @@ export function clearGeminiModelCooldownsForTest() {
     geminiModelCooldownUntil.clear();
 }
 const FORMAT_PROMPT_RULES = {
-    YOUTUBE_SHORTS: '- YOUTUBE_SHORTS: { "title": "CLEAN <=52 chars WITHOUT #Shorts in title; front-load primary searchable keyword in first 35-40 chars + curiosity hook; complement cover text; NO < or >", "description": "2-3 concise lines (150-380 chars total): Line 1 primary keyword + crisp non-spoiler context; Line 2 episode-specific comment/Subscribe prompt; Line 3 #Shorts + 2-4 niche hashtags", "tags": ["8-12 real long-tail Thai/English search queries people type, <=500 chars total"] }',
-    YOUTUBE_LONG: '- YOUTUBE_LONG: { "title": "<=68 chars front-loaded search SEO phrase + curiosity gap, NO < or >", "description": "Line 1-2 (<=140 chars) primary keyword + compelling hook before \'...more\' + concise summary + Takeaways/Chapters (if applicable) + Sources (if provided) + Subscribe/discussion CTA + 3 niche hashtags", "tags": ["10-15 real search phrases, <=500 chars total"] }',
-    TIKTOK: '- TIKTOK: { "caption": "3 clean lines (120-280 chars total): Line 1 (STRICT <=75 chars, NO hashtags): exact-match TikTok Search keyword + hook visible BEFORE \'...เพิ่มเติม\'; Line 2 (<=105 chars): natural conversational long-tail search context + provocative comment question; Line 3: 3-5 niche search hashtags (NO #fyp, NO #Shorts)" }',
-    INSTAGRAM_REELS: '- INSTAGRAM_REELS: { "caption": "3 clean lines (110-250 chars total): Line 1 (STRICT <=80 chars, NO hashtags): scroll-stopping hook + core keyword before \'...เพิ่มเติม\'; Line 2 (<=95 chars): DM-Share or Save CTA (IG\'s top 2026 signal: e.g. send to a friend / save for EP.2); Line 3: STRICTLY 3-5 specific niche hashtags (Meta 2026 5-tag cap; NO \'.\\n.\\n\' dot spacers)" }',
+    YOUTUBE_SHORTS: '- YOUTUBE_SHORTS: { "title": "CLEAN <=52 chars WITHOUT #Shorts in title; front-load primary searchable keyword in first 35-40 chars + curiosity hook; complement cover text; NO < or >", "description": "2-3 concise lines (150-380 chars total): Line 1 primary keyword + crisp non-spoiler context; Line 2 episode-specific comment/Subscribe prompt; Line 3 #Shorts + 2-4 niche hashtags", "tags": ["8-12 real long-tail search queries in the MANDATORY OUTPUT LANGUAGE, <=500 chars total"] }',
+    YOUTUBE_LONG: '- YOUTUBE_LONG: { "title": "<=68 chars front-loaded search SEO phrase + curiosity gap, NO < or >", "description": "Line 1-2 (<=140 chars) primary keyword + compelling hook before \'...more\' + concise summary + Takeaways/Chapters (if applicable) + Sources (if provided) + Subscribe/discussion CTA + 3 niche hashtags", "tags": ["10-15 real search phrases in the MANDATORY OUTPUT LANGUAGE, <=500 chars total"] }',
+    TIKTOK: '- TIKTOK: { "caption": "3 clean lines (120-280 chars total): Line 1 (STRICT <=75 chars, NO hashtags): exact-match TikTok Search keyword + hook visible BEFORE \'...more\'; Line 2 (<=105 chars): natural conversational long-tail search context + provocative comment question; Line 3: 3-5 niche search hashtags (NO #fyp, NO #Shorts)" }',
+    INSTAGRAM_REELS: '- INSTAGRAM_REELS: { "caption": "3 clean lines (110-250 chars total): Line 1 (STRICT <=80 chars, NO hashtags): scroll-stopping hook + core keyword before \'...more\'; Line 2 (<=95 chars): DM-Share or Save CTA (IG\'s top 2026 signal: e.g. send to a friend / save for EP.2); Line 3: STRICTLY 3-5 specific niche hashtags (Meta 2026 5-tag cap; NO \'.\\n.\\n\' dot spacers)" }',
     FACEBOOK_REELS: '- FACEBOOK_REELS: { "title": "ULTRA-CRISP <=46 chars (1 punchy curiosity headline)", "description": "3 clean lines (100-230 chars total, MUST NOT repeat title verbatim!): Line 1 (<=95 chars): relatable angle or intriguing question that sparks comments & shares; Line 2 (<=75 chars): discussion/tag-a-friend CTA; Line 3: 2-4 targeted community/niche hashtags" }',
     FACEBOOK_VIDEO: '- FACEBOOK_VIDEO: { "title": "<=72 chars compelling headline", "description": "First 2 lines (<=125 chars) intriguing hook before \'See more\' + concise context + Sources (if any) + Comment/Share CTA + 2-4 niche hashtags" }',
 };
+function buildLanguageDirective(language) {
+    if (language === 'en') {
+        return `- MANDATORY OUTPUT LANGUAGE — ENGLISH ONLY: Write EVERY title, description, caption, CTA, tag, and hashtag 100% in natural, idiomatic English — EVEN IF the input topic, hook, summary, visual summary, or transcript is written in Thai. Translate/adapt Thai concepts naturally into compelling English. NEVER output Thai characters, Thai hashtags, or Thai punctuation.`;
+    }
+    if (language === 'bilingual') {
+        return `- MANDATORY OUTPUT LANGUAGE — BILINGUAL (THAI + ENGLISH): Combine Thai and English naturally so both Thai and international viewers engage. Format titles with a punchy Thai hook + concise English keyword/phrase (or vice versa within the character limit), write descriptions/captions with a clean Thai line followed by a crisp English line (keeping Line 1 strictly within the above-the-fold limit), and include balanced Thai + English search tags/hashtags.`;
+    }
+    return `- MANDATORY OUTPUT LANGUAGE — THAI (ภาษาไทย): Write EVERY title, description, caption, and CTA in natural, conversational Thai — EVEN IF the video speech, transcript, filename, or brief is in English. Translate/adapt English concepts smoothly into engaging Thai (globally known proper nouns/brands like Minecraft, AI, YouTube may remain in English). Prefer Thai niche hashtags alongside at most 1-2 relevant global English tags if natural.`;
+}
 export async function generateMetadataWithAI(params) {
     const deterministic = generateMetadataDeterministic({
         brief: params.brief,
@@ -886,7 +1009,7 @@ Input Master Brief:
 - Key points: ${params.brief.keyPoints.join(' | ')}
 - CTA: ${params.brief.cta}
 - Seed Hashtags: ${params.brief.coreHashtags.join(' ')}
-- Language: ${params.brief.language}
+- Target Output Language: ${params.brief.language === 'en' ? 'English (en)' : params.brief.language === 'bilingual' ? 'Bilingual Thai + English (bilingual)' : 'Thai (th)'}
 - Tone: ${params.brief.tone}
 - Video Duration: ${params.probe?.durationSec ?? 0}s${params.brief.timestampsText
         ? `\n- Chapters/Timestamps:\n${params.brief.timestampsText}`
@@ -901,6 +1024,7 @@ Input Master Brief:
         : ''}
 
 Strict 2026 Platform SEO, Above-the-Fold & Algorithm Rules:
+${buildLanguageDirective(params.brief.language)}
 ${noSpoilerDirective}${epDirective ? `\n${epDirective}` : ''}
 - Anti-Slop Originality Rule: NEVER reuse generic boilerplate CTAs (like "กดติดตามไว้ไม่พลาดคลิปใหม่!"). Craft a distinct, episode-specific question or action aligned to each platform's #1 engagement driver.
 - Universal Hashtag Rule: Use 3 to 5 hyper-relevant niche/series/topic hashtags (2 to 4 on Facebook) placed STRICTLY on the final line (NEVER in Line 1 above "...more"). NEVER use generic spam tags (#fyp, #foryou, #viral, #trending, #reels, #คลิปสั้น, #TikTokThailand). NEVER leak platform tags across platforms (e.g., never put #Shorts on TikTok/IG/FB). NEVER force #สาระน่ารู้ onto horror/story/fiction episodes!

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { AppSettingsPublic, Channel, ClipCategory, ClipTypeFilter, ConnectionMode, ContentFormat, ContentItem, FacebookReelPublication, JobLog, JobStatus, MasterBrief, MediaAsset, MediaAssetSourceMeta, MediaProbeInfo, MetadataTemplate, Orientation, Platform, PlatformMetadataMap, PublishJob, PublishStrategy, ScheduleRule, SocialAccount, SocialAccountConfig, TikTokCreatorInfo, ToneStyle } from '@clipflow/shared';
+import type { AppSettingsPublic, Channel, ClipCategory, ClipTypeFilter, ConnectionMode, ContentFormat, ContentItem, FacebookReelPublication, JobLog, JobStatus, MasterBrief, MediaAsset, MediaAssetSourceMeta, MediaProbeInfo, MetadataLanguage, MetadataTemplate, Orientation, Platform, PlatformMetadataMap, PublishJob, PublishStrategy, ScheduleRule, SocialAccount, SocialAccountConfig, TikTokCreatorInfo, ToneStyle } from '@clipflow/shared';
 import { SecretCipher } from './crypto.js';
 export interface InternalAccountSecrets {
     account: SocialAccount;
@@ -58,6 +58,7 @@ export declare class ClipFlowDb {
         timezone?: string;
         description?: string;
         defaultTone?: ToneStyle;
+        defaultLanguage?: MetadataLanguage;
     }): Channel;
     updateChannel(id: string, patch: Partial<{
         name: string;
@@ -65,6 +66,7 @@ export declare class ClipFlowDb {
         timezone: string;
         description: string;
         defaultTone: ToneStyle;
+        defaultLanguage: MetadataLanguage;
     }>): Channel | null;
     deleteChannel(id: string): boolean;
     private mapChannel;

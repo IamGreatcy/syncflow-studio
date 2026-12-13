@@ -10,12 +10,13 @@ import {
 } from 'lucide-react';
 import type {
   ConnectionMode,
+  MetadataLanguage,
   Platform,
   SocialAccount,
   ToneStyle,
 } from '@clipflow/shared';
 import { api, type ChannelWithAccounts } from '../api';
-import { InsetGroup, InsetRow } from './AppleUI';
+import { InsetGroup, InsetRow, SegmentedControl } from './AppleUI';
 import { ConnectAccountModal } from './ConnectAccountModal';
 import { PlatformPill } from './PlatformBadge';
 
@@ -40,6 +41,7 @@ export function ChannelsView({
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState('#34C759');
   const [newTone, setNewTone] = useState<ToneStyle>('FRIENDLY');
+  const [newLanguage, setNewLanguage] = useState<MetadataLanguage>('th');
   const [expandedAccountId, setExpandedAccountId] = useState<string | null>(
     null
   );
@@ -75,6 +77,7 @@ export function ChannelsView({
         name: newName.trim(),
         color: newColor,
         defaultTone: newTone,
+        defaultLanguage: newLanguage,
       });
       setNewName('');
       setShowCreateChannel(false);
@@ -291,6 +294,22 @@ export function ChannelsView({
                 <option value="PROFESSIONAL">ทางการ</option>
               </select>
             </div>
+            <div className="space-y-1">
+              <label className="block text-[11.5px] font-medium text-apple-secondary">
+                ภาษาชื่อ/คำอธิบาย
+              </label>
+              <select
+                value={newLanguage}
+                onChange={(e) =>
+                  setNewLanguage(e.target.value as MetadataLanguage)
+                }
+                className="apple-input w-auto"
+              >
+                <option value="th">ไทย</option>
+                <option value="en">English</option>
+                <option value="bilingual">ไทย + EN</option>
+              </select>
+            </div>
             <button type="submit" className="apple-btn-primary">
               <Plus className="h-4 w-4" />
               สร้างช่อง
@@ -319,6 +338,37 @@ export function ChannelsView({
           </div>
         }
       >
+        <InsetRow className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[12.5px] font-medium text-apple-secondary">
+            ภาษาเริ่มต้นของชื่อคลิปและคำอธิบาย
+          </span>
+          <SegmentedControl<MetadataLanguage>
+            size="sm"
+            value={activeChannel.defaultLanguage ?? 'th'}
+            onChange={async (val) => {
+              try {
+                await api.updateChannel(activeChannel.id, {
+                  defaultLanguage: val,
+                });
+                await onReload();
+                onNotify?.(
+                  'success',
+                  `ตั้งค่าภาษาเริ่มต้นเป็น ${val === 'en' ? 'English' : val === 'bilingual' ? 'ไทย + EN' : 'ไทย'} แล้ว`
+                );
+              } catch (error) {
+                onNotify?.(
+                  'error',
+                  error instanceof Error ? error.message : String(error)
+                );
+              }
+            }}
+            options={[
+              { value: 'th', label: 'ไทย' },
+              { value: 'en', label: 'English' },
+              { value: 'bilingual', label: 'ไทย + EN' },
+            ]}
+          />
+        </InsetRow>
         {activeChannel.accounts.map((acc) => {
           const isExpanded = expandedAccountId === acc.id;
           return (

@@ -17,6 +17,7 @@ import type {
   MediaAsset,
   MediaAssetSourceMeta,
   MediaProbeInfo,
+  MetadataLanguage,
   MetadataTemplate,
   Orientation,
   Platform,
@@ -229,6 +230,7 @@ export class ClipFlowDb {
         timezone TEXT NOT NULL DEFAULT 'Asia/Bangkok',
         description TEXT NOT NULL DEFAULT '',
         default_tone TEXT NOT NULL DEFAULT 'FRIENDLY',
+        default_language TEXT NOT NULL DEFAULT 'th',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -361,6 +363,13 @@ export class ClipFlowDb {
       CREATE INDEX IF NOT EXISTS idx_logs_job ON job_logs(job_id, created_at);
     `);
 
+    const channelCols = plainList<{ name: string }>(
+      this.sqlite.prepare('PRAGMA table_info(channels)').all()
+    ).map((c) => c.name);
+    if (!channelCols.includes('default_language')) {
+      this.sqlite.exec("ALTER TABLE channels ADD COLUMN default_language TEXT NOT NULL DEFAULT 'th';");
+    }
+
     const cols = plainList<{ name: string }>(
       this.sqlite.prepare('PRAGMA table_info(media_assets)').all()
     ).map((c) => c.name);
@@ -455,6 +464,7 @@ export class ClipFlowDb {
     timezone?: string;
     description?: string;
     defaultTone?: ToneStyle;
+    defaultLanguage?: MetadataLanguage;
   }): Channel {
     const existingCount = this.listChannels().length;
     const maxChannels = this.getSettingsFull().maxChannels;
@@ -481,8 +491,8 @@ export class ClipFlowDb {
 
     this.sqlite
       .prepare(
-        `INSERT INTO channels (id, name, slug, color, timezone, description, default_tone, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO channels (id, name, slug, color, timezone, description, default_tone, default_language, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -492,6 +502,7 @@ export class ClipFlowDb {
         input.timezone ?? 'Asia/Bangkok',
         input.description ?? '',
         input.defaultTone ?? 'FRIENDLY',
+        input.defaultLanguage ?? 'th',
         now,
         now
       );
@@ -507,6 +518,7 @@ export class ClipFlowDb {
       timezone: string;
       description: string;
       defaultTone: ToneStyle;
+      defaultLanguage: MetadataLanguage;
     }>
   ): Channel | null {
     const cur = this.getChannel(id);
@@ -514,7 +526,7 @@ export class ClipFlowDb {
     const now = new Date().toISOString();
     this.sqlite
       .prepare(
-        `UPDATE channels SET name = ?, color = ?, timezone = ?, description = ?, default_tone = ?, updated_at = ? WHERE id = ?`
+        `UPDATE channels SET name = ?, color = ?, timezone = ?, description = ?, default_tone = ?, default_language = ?, updated_at = ? WHERE id = ?`
       )
       .run(
         patch.name ?? cur.name,
@@ -522,6 +534,7 @@ export class ClipFlowDb {
         patch.timezone ?? cur.timezone,
         patch.description ?? cur.description,
         patch.defaultTone ?? cur.defaultTone,
+        patch.defaultLanguage ?? cur.defaultLanguage,
         now,
         id
       );
@@ -542,6 +555,10 @@ export class ClipFlowDb {
       timezone: String(r.timezone),
       description: String(r.description ?? ''),
       defaultTone: (r.default_tone as ToneStyle) ?? 'FRIENDLY',
+      defaultLanguage:
+        r.default_language === 'en' || r.default_language === 'bilingual'
+          ? r.default_language
+          : 'th',
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };

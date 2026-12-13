@@ -37,7 +37,7 @@ export function isFilenamePlaceholderTopic(topic, originalFilename) {
     }
     return false;
 }
-export function mergeBriefWithVideoAnalysis(brief, analysis, originalFilename) {
+export function mergeBriefWithVideoAnalysis(brief, analysis, originalFilename, options) {
     const topicWasPlaceholder = isFilenamePlaceholderTopic(brief.topic, originalFilename);
     const hookWasPlaceholder = isFilenamePlaceholderTopic(brief.hook, originalFilename);
     const summaryWasEmpty = isFilenamePlaceholderTopic(brief.summary, originalFilename);
@@ -63,9 +63,11 @@ export function mergeBriefWithVideoAnalysis(brief, analysis, originalFilename) {
         coreHashtags: brief.coreHashtags && brief.coreHashtags.length > 0
             ? brief.coreHashtags
             : analysis.suggestedHashtags,
-        language: topicWasPlaceholder && summaryWasEmpty
-            ? analysis.detectedLanguage
-            : brief.language,
+        language: options?.preserveLanguage
+            ? brief.language
+            : topicWasPlaceholder && summaryWasEmpty
+                ? analysis.detectedLanguage
+                : brief.language,
         tone: topicWasPlaceholder &&
             summaryWasEmpty &&
             brief.tone === 'FRIENDLY' &&
@@ -168,13 +170,17 @@ export async function analyzeVideoContentWithAI(params) {
         return null;
     }
     const fallbackLang = params.hintLanguage ?? 'th';
+    const targetOutputLang = params.outputLanguage;
+    const outputLangRule = targetOutputLang
+        ? `\n- Target language for topic, hook, summary, keyPoints, and suggestedHashtags: ${targetOutputLang === 'en' ? 'ENGLISH ONLY (translate/summarize in natural English)' : targetOutputLang === 'bilingual' ? 'BILINGUAL THAI + ENGLISH' : 'THAI (ภาษาไทย) (translate/summarize in natural Thai)'} — while still transcribing transcriptText verbatim in the original spoken language and setting detectedLanguage to the language actually spoken in the video.`
+        : '';
     const prompt = `You are analyzing a real video clip from its chronological video frames${extracted.audio ? ' and its audio track' : ''}.
 Ignore any cryptic filename (e.g. "1213 (1).mp4"). Base your understanding strictly on what is SEEN across the frames and HEARD in the audio.
 
 Video info:
 - Duration: ${Math.round(params.probe.durationSec)}s (${params.probe.width}x${params.probe.height})
 - Audio present in prompt: ${extracted.audio ? 'YES (listen for spoken words, narration, language, and sound cues)' : 'NO (silent video — analyze visually)'}
-- Default fallback language if silent/no speech: ${fallbackLang}
+- Default fallback language if silent/no speech: ${fallbackLang}${outputLangRule}
 
 Tasks:
 1. Watch every frame in chronological order to identify characters/subjects, setting, visual style, action/story progression, and any visible text or cover headline.

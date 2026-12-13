@@ -25,4 +25,5 @@ export const JOB_STATUSES = [
     'FAILED',
     'CANCELLED',
 ];
+export const METADATA_LANGUAGES = ['th', 'en', 'bilingual'];
 //# sourceMappingURL=types.js.map

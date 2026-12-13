@@ -35,6 +35,9 @@ export const JOB_STATUSES = [
 ] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
+export const METADATA_LANGUAGES = ['th', 'en', 'bilingual'] as const;
+export type MetadataLanguage = (typeof METADATA_LANGUAGES)[number];
+
 export type ClipCategory = 'SHORT' | 'LONG';
 export type ClipTypeFilter = 'ANY' | 'SHORT' | 'LONG';
 export type Orientation = 'VERTICAL' | 'SQUARE' | 'HORIZONTAL';
@@ -54,6 +57,7 @@ export interface Channel {
   timezone: string;
   description: string;
   defaultTone: ToneStyle;
+  defaultLanguage: MetadataLanguage;
   createdAt: string;
   updatedAt: string;
 }
@@ -147,7 +151,7 @@ export interface VideoAnalysisResult {
   model: string;
   frameCount: number;
   hasAudio: boolean;
-  detectedLanguage: 'th' | 'en' | 'bilingual';
+  detectedLanguage: MetadataLanguage;
   topic: string;
   hook: string;
   summary: string;
@@ -204,7 +208,7 @@ export interface MasterBrief {
   keyPoints: string[];
   cta: string;
   coreHashtags: string[];
-  language: 'th' | 'en' | 'bilingual';
+  language: MetadataLanguage;
   tone: ToneStyle;
   series?: string;
   episodeNumber?: number;
