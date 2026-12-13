@@ -34,6 +34,23 @@ export interface MediaUploadResponse {
   warningsByFormat: Record<ContentFormat, ValidationIssue[]>;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  canForceDelete?: boolean;
+
+  constructor(
+    message: string,
+    options: { status: number; code?: string; canForceDelete?: boolean }
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.canForceDelete = options.canForceDelete;
+  }
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: {
@@ -56,13 +73,17 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new Error(
+    const message =
       typeof data.error === 'string'
         ? data.error
         : data.error
           ? JSON.stringify(data.error)
-          : `Request failed (${res.status})`
-    );
+          : `Request failed (${res.status})`;
+    throw new ApiError(message, {
+      status: res.status,
+      code: typeof data.code === 'string' ? data.code : undefined,
+      canForceDelete: data.canForceDelete === true,
+    });
   }
   return data as T;
 }
@@ -450,8 +471,10 @@ export const api = {
       body: JSON.stringify({ targetDate }),
     }),
 
-  deleteContent: (id: string) =>
-    req<{ ok: boolean }>(`/api/contents/${id}`, { method: 'DELETE' }),
+  deleteContent: (id: string, options?: { force?: boolean }) =>
+    req<{ ok: boolean }>(`/api/contents/${id}${options?.force ? '?force=true' : ''}`, {
+      method: 'DELETE',
+    }),
 
   listJobs: (channelId?: string, status?: JobStatus) => {
     const qs = new URLSearchParams();

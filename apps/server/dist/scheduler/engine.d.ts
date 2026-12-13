@@ -43,6 +43,7 @@ export declare class SchedulerEngine {
     private requireFacebookReelOwner;
     rescheduleJobExternal(jobId: string, newScheduledAtIso: string, newPrewarmAtIso: string | null, newStrategy: PublishStrategy): Promise<PublishJob>;
     isFacebookReelDeletedOnMeta(jobId: string): Promise<boolean>;
+    deleteUnpublishedFacebookReelOnMeta(jobId: string): Promise<'DELETED' | 'PUBLISHED' | 'UNVERIFIED' | 'DELETE_FAILED'>;
     cancelJob(jobId: string): Promise<PublishJob>;
     refreshAccountTokenLocked(accountId: string, maxRemainingMs?: number, now?: Date, options?: {
         force?: boolean;

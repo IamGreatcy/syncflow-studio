@@ -74,7 +74,7 @@ export function isFacebookObjectMissingError(httpStatus, body) {
     }
     return false;
 }
-export async function checkFacebookVideoDeletedOnMeta(videoId, token) {
+export async function inspectFacebookVideoStateOnMeta(videoId, token) {
     const validId = id(videoId);
     if (!validId || !token)
         return 'UNVERIFIED';
@@ -90,7 +90,8 @@ export async function checkFacebookVideoDeletedOnMeta(videoId, token) {
             if (object(raw.status).video_status === 'deleted') {
                 return 'DELETED';
             }
-            return 'EXISTS';
+            const info = inspect(raw);
+            return info.published ? 'PUBLISHED' : 'UNPUBLISHED';
         }
         if (isFacebookObjectMissingError(res.status, raw)) {
             return 'DELETED';
@@ -100,6 +101,14 @@ export async function checkFacebookVideoDeletedOnMeta(videoId, token) {
     catch {
         return 'UNVERIFIED';
     }
+}
+export async function checkFacebookVideoDeletedOnMeta(videoId, token) {
+    const state = await inspectFacebookVideoStateOnMeta(videoId, token);
+    if (state === 'DELETED')
+        return 'DELETED';
+    if (state === 'UNVERIFIED')
+        return 'UNVERIFIED';
+    return 'EXISTS';
 }
 export async function request(url, stage, token, now, init = {}, timeout = 15_000) {
     const at = now.toISOString();

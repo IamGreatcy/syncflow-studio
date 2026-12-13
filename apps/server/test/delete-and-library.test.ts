@@ -362,6 +362,98 @@ describe('SyncCut Library deletion & manually-deleted Facebook Reels', () => {
 
     const res = await f.app.request(`/api/contents/${contentId}`, { method: 'DELETE' });
     assert.equal(res.status, 409);
+    const body409 = (await res.json()) as { code?: string; canForceDelete?: boolean };
+    assert.equal(body409.code, 'FACEBOOK_REEL_PUBLISHED');
+    assert.equal(body409.canForceDelete, true);
     assert.ok(f.db.getContent(contentId));
+
+    // Confirming ?force=true deletes only local SyncFlow history cleanly
+    const forceRes = await f.app.request(`/api/contents/${contentId}?force=true`, {
+      method: 'DELETE',
+    });
+    assert.equal(forceRes.status, 200);
+    assert.deepEqual(await forceRes.json(), { ok: true });
+    assert.equal(f.db.getContent(contentId), null);
+  });
+
+  it('deletes unpublished/scheduled Facebook Reels in PUBLISH_REQUESTED, PROCESSING, UPLOADED, and UNKNOWN on Meta and in SyncFlow', async (t) => {
+    for (const status of ['PUBLISH_REQUESTED', 'PROCESSING', 'UPLOADED', 'UNKNOWN'] as const) {
+      await t.test(`delete content for ${status} unpublished Reel`, async (t) => {
+        const f = createFixture(t);
+        const created = createSampleAsset(f, { id: `med_${status}_unpub`, episodeId: `ep_${status}_unpub` });
+        const { contentId } = createFacebookReelContent(f, created.asset.id, status);
+        const methods: string[] = [];
+
+        t.mock.method(globalThis, 'fetch', async (_input: string | URL, init?: RequestInit) => {
+          const method = init?.method ?? 'GET';
+          methods.push(method);
+          if (method === 'DELETE') {
+            return Response.json({ success: true });
+          }
+          return Response.json({
+            id: VIDEO_ID,
+            status: {
+              video_status: 'ready',
+              publishing_phase: { status: 'complete', publish_status: 'scheduled' },
+            },
+          });
+        });
+
+        const delRes = await f.app.request(`/api/contents/${contentId}`, { method: 'DELETE' });
+        assert.equal(delRes.status, 200);
+        assert.deepEqual(await delRes.json(), { ok: true });
+        assert.equal(f.db.getContent(contentId), null);
+        assert.deepEqual(methods, ['GET', 'DELETE']);
+      });
+    }
+
+    const fCancel = createFixture(t);
+    const createdCancel = createSampleAsset(fCancel, { id: 'med_cancel_unpub', episodeId: 'ep_cancel_unpub' });
+    const { jobId } = createFacebookReelContent(fCancel, createdCancel.asset.id, 'PUBLISH_REQUESTED');
+    const cancelMethods: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (_input: string | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      cancelMethods.push(method);
+      if (method === 'DELETE') return Response.json({ success: true });
+      return Response.json({
+        id: VIDEO_ID,
+        status: {
+          video_status: 'processing',
+          processing_phase: { status: 'in_progress' },
+        },
+      });
+    });
+
+    const cancelRes = await fCancel.app.request(`/api/jobs/${jobId}/cancel`, { method: 'POST' });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(((await cancelRes.json()) as { job: { status: string } }).job.status, 'CANCELLED');
+    assert.deepEqual(cancelMethods, ['GET', 'DELETE']);
+  });
+
+  it('waits briefly when Facebook Reel job lock clears during deletion instead of immediately failing', async (t) => {
+    const f = createFixture(t);
+    const created = createSampleAsset(f, { id: 'med_locked_wait', episodeId: 'ep_locked_wait' });
+    const { contentId, jobId } = createFacebookReelContent(f, created.asset.id, 'PUBLISH_REQUESTED');
+    f.db.updateJob(jobId, { lockedUntil: new Date(Date.now() + 10_000).toISOString() });
+
+    setTimeout(() => {
+      f.db.updateJob(jobId, { lockedUntil: null });
+    }, 300);
+
+    t.mock.method(globalThis, 'fetch', async (_input: string | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return Response.json({ success: true });
+      return Response.json({
+        id: VIDEO_ID,
+        status: {
+          video_status: 'ready',
+          publishing_phase: { status: 'complete', publish_status: 'scheduled' },
+        },
+      });
+    });
+
+    const delRes = await f.app.request(`/api/contents/${contentId}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(await delRes.json(), { ok: true });
+    assert.equal(f.db.getContent(contentId), null);
   });
 });

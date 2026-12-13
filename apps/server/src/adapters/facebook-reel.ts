@@ -109,10 +109,16 @@ export function isFacebookObjectMissingError(
   return false;
 }
 
-export async function checkFacebookVideoDeletedOnMeta(
+export type FacebookMetaVideoState =
+  | 'DELETED'
+  | 'PUBLISHED'
+  | 'UNPUBLISHED'
+  | 'UNVERIFIED';
+
+export async function inspectFacebookVideoStateOnMeta(
   videoId: string,
   token: string
-): Promise<'DELETED' | 'EXISTS' | 'UNVERIFIED'> {
+): Promise<FacebookMetaVideoState> {
   const validId = id(videoId);
   if (!validId || !token) return 'UNVERIFIED';
   try {
@@ -130,7 +136,8 @@ export async function checkFacebookVideoDeletedOnMeta(
       if (object(raw.status).video_status === 'deleted') {
         return 'DELETED';
       }
-      return 'EXISTS';
+      const info = inspect(raw);
+      return info.published ? 'PUBLISHED' : 'UNPUBLISHED';
     }
     if (isFacebookObjectMissingError(res.status, raw)) {
       return 'DELETED';
@@ -139,6 +146,16 @@ export async function checkFacebookVideoDeletedOnMeta(
   } catch {
     return 'UNVERIFIED';
   }
+}
+
+export async function checkFacebookVideoDeletedOnMeta(
+  videoId: string,
+  token: string
+): Promise<'DELETED' | 'EXISTS' | 'UNVERIFIED'> {
+  const state = await inspectFacebookVideoStateOnMeta(videoId, token);
+  if (state === 'DELETED') return 'DELETED';
+  if (state === 'UNVERIFIED') return 'UNVERIFIED';
+  return 'EXISTS';
 }
 
 type Reply = { body: Json; httpStatus?: number; fbtraceId?: string; error?: ApiError; retryAfterMs?: number; version?: string; rejected?: boolean; throttled?: boolean };

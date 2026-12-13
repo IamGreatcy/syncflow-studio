@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ContentItem } from '@clipflow/shared';
+import { ApiError } from '../api';
 import type { ChannelWithAccounts } from '../api';
 import { SegmentedControl, InsetGroup, InsetRow } from './AppleUI';
 import {
@@ -28,7 +29,7 @@ interface Props {
   contents: ContentItem[];
   onOpenPlanner: (dateStr: string, droppedFile?: File) => void;
   onRescheduleContent: (contentId: string, newDateStr: string) => Promise<void>;
-  onDeleteContent: (contentId: string) => Promise<void>;
+  onDeleteContent: (contentId: string, options?: { force?: boolean }) => Promise<void>;
   onRunJobNow: (jobId: string) => Promise<void>;
 }
 
@@ -70,6 +71,13 @@ export function CalendarView({
     null
   );
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [forceDeleteHint, setForceDeleteHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDeleting(false);
+    setForceDeleteHint(null);
+  }, [selectedContent?.id]);
 
   const todayStr = toDateStr(new Date());
 
@@ -545,27 +553,76 @@ export function CalendarView({
 
             {/* Inspector Footer */}
             <div
-              className="flex items-center justify-between border-t px-5 py-3.5"
+              className="space-y-2.5 border-t px-5 py-3.5"
               style={{ borderColor: 'var(--separator)' }}
             >
-              <span className="text-[11px] text-apple-tertiary">
-                {activeSelected.mediaAsset?.originalFilename}
-              </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await onDeleteContent(activeSelected.id);
-                    setSelectedContent(null);
-                  } catch {
-                    // error toast already surfaced by parent handler
-                  }
-                }}
-                className="apple-btn-destructive"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                ลบคลิปนี้
-              </button>
+              {forceDeleteHint && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3 py-2 text-[11.5px]"
+                  style={{
+                    borderColor: 'rgba(255, 59, 48, 0.25)',
+                    backgroundColor: 'rgba(255, 59, 48, 0.06)',
+                  }}
+                >
+                  <span className="text-apple-label">{forceDeleteHint}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={async () => {
+                        setDeleting(true);
+                        try {
+                          await onDeleteContent(activeSelected.id, { force: true });
+                          setForceDeleteHint(null);
+                          setSelectedContent(null);
+                        } catch {
+                          // error toast already surfaced by parent handler
+                        } finally {
+                          setDeleting(false);
+                        }
+                      }}
+                      className="rounded-[7px] bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {deleting ? 'กำลังลบ...' : 'ลบเฉพาะรายการใน SyncFlow'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setForceDeleteHint(null)}
+                      className="rounded-[7px] border border-[var(--separator)] bg-apple-window px-2 py-1 text-[11px] font-medium text-apple-secondary hover:text-apple-label disabled:opacity-50"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-apple-tertiary">
+                  {activeSelected.mediaAsset?.originalFilename}
+                </span>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    setForceDeleteHint(null);
+                    try {
+                      await onDeleteContent(activeSelected.id);
+                      setSelectedContent(null);
+                    } catch (err) {
+                      if (err instanceof ApiError && err.canForceDelete) {
+                        setForceDeleteHint(err.message);
+                      }
+                    } finally {
+                      setDeleting(false);
+                    }
+                  }}
+                  className="apple-btn-destructive disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {deleting ? 'กำลังลบ...' : 'ลบคลิปนี้'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

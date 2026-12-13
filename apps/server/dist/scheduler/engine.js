@@ -3,7 +3,7 @@ import path from 'node:path';
 import { getAdapter, tiktokAdapter } from '../adapters/registry.js';
 import { formatTikTokAccountDisplayName } from '../adapters/tiktok.js';
 import { publishViaUnifiedApi } from '../adapters/unified.js';
-import { checkFacebookVideoDeletedOnMeta, prepareFacebookReelMedia, runFacebookReel, } from '../adapters/facebook-reel.js';
+import { checkFacebookVideoDeletedOnMeta, inspectFacebookVideoStateOnMeta, prepareFacebookReelMedia, runFacebookReel, } from '../adapters/facebook-reel.js';
 import { formatErrorWithCause, isTransientNetworkError, } from '../services/net-resilience.js';
 const MAX_NETWORK_OUTAGE_RETRIES = 72; // ~6 hours at capped 5-minute interval
 export function isOfficialFacebookReel(job) {
@@ -244,6 +244,47 @@ export class SchedulerEngine {
         }
         return ((await checkFacebookVideoDeletedOnMeta(videoId, accountData.accessToken)) === 'DELETED');
     }
+    async deleteUnpublishedFacebookReelOnMeta(jobId) {
+        const job = this.db.getJob(jobId);
+        if (!job || !isOfficialFacebookReel(job))
+            return 'DELETED';
+        const videoId = job.facebookReel?.videoId ?? job.externalPostId;
+        if (!videoId) {
+            return job.facebookReel?.startRequestedAt ? 'UNVERIFIED' : 'DELETED';
+        }
+        const accountData = this.db.getAccountWithSecrets(job.socialAccountId);
+        if (!accountData ||
+            accountData.account.connectionMode !== 'LIVE_OFFICIAL' ||
+            !accountData.accessToken) {
+            return 'UNVERIFIED';
+        }
+        if (job.facebookReel?.pageId &&
+            accountData.account.externalAccountId !== job.facebookReel.pageId) {
+            return 'UNVERIFIED';
+        }
+        const state = await inspectFacebookVideoStateOnMeta(videoId, accountData.accessToken);
+        if (state === 'DELETED') {
+            this.db.addJobLog(job.id, 'INFO', 'FB_CANCEL_ALREADY_DELETED', 'คลิปนี้ถูกลบออกจาก Facebook ไปแล้ว — ยกเลิกคิวในระบบให้เรียบร้อย');
+            return 'DELETED';
+        }
+        if (state === 'PUBLISHED')
+            return 'PUBLISHED';
+        if (state === 'UNVERIFIED')
+            return 'UNVERIFIED';
+        try {
+            const ctx = await this.buildContext(job);
+            const adapter = getAdapter(job.platform);
+            if (!adapter.cancelSchedule)
+                return 'UNVERIFIED';
+            await adapter.cancelSchedule(ctx);
+            this.db.addJobLog(job.id, 'INFO', 'FB_CANCEL_UNPUBLISHED_REEL', 'ลบคลิปที่ยังไม่ได้เผยแพร่/รอตั้งเวลาออกจาก Facebook แล้ว', { videoId });
+            return 'DELETED';
+        }
+        catch (err) {
+            this.db.addJobLog(job.id, 'WARN', 'FB_CANCEL_UNPUBLISHED_FAILED', `ลบคลิปที่ยังไม่เผยแพร่บน Facebook ไม่สำเร็จ: ${formatErrorWithCause(err)}`, { videoId });
+            return 'DELETE_FAILED';
+        }
+    }
     async cancelJob(jobId) {
         const job = this.db.getJob(jobId);
         if (!job)
@@ -269,16 +310,18 @@ export class SchedulerEngine {
                 }
             }
             else if (hasFacebookReelIntent(job)) {
-                if (await this.isFacebookReelDeletedOnMeta(job.id)) {
-                    this.db.addJobLog(job.id, 'INFO', 'FB_CANCEL_ALREADY_DELETED', 'คลิปนี้ถูกลบออกจาก Facebook ไปแล้ว — ยกเลิกคิวในระบบให้เรียบร้อย');
+                const outcome = await this.deleteUnpublishedFacebookReelOnMeta(job.id);
+                if (outcome === 'DELETED') {
                     return this.db.updateJob(job.id, {
                         status: 'CANCELLED',
                         lockedUntil: null,
                         nextRetryAt: null,
                     });
                 }
-                this.requireFacebookReelOwner();
-                throw new Error('An existing Facebook Reel must be managed on Facebook; refreshing its status is safe.');
+                if (outcome === 'PUBLISHED') {
+                    throw new Error('คลิปนี้ถูกเผยแพร่บน Facebook แล้ว ไม่สามารถยกเลิกคิวได้');
+                }
+                throw new Error('ไม่สามารถยืนยันหรือลบคลิปบน Facebook ได้ กรุณาตรวจสอบบน Facebook แล้วลองอีกครั้ง');
             }
             else {
                 this.requireFacebookReelOwner();

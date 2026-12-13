@@ -468,9 +468,9 @@ export function App() {
                       `ย้ายคลิปไปวันที่ ${newDateStr} และอัปเดตเวลาใหม่ตามตารางวันนั้นแล้ว`
                     );
                   }}
-                  onDeleteContent={async (contentId) => {
+                  onDeleteContent={async (contentId, options) => {
                     try {
-                      await api.deleteContent(contentId);
+                      await api.deleteContent(contentId, options);
                       await loadChannelWork();
                       notify('success', 'ลบคลิปและคิวงานเรียบร้อย');
                     } catch (err) {

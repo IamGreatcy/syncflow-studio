@@ -1449,30 +1449,68 @@ export function createApp(params) {
         const content = db.getContent(id);
         if (!content)
             return c.json({ error: 'Content not found' }, 404);
+        const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
         const jobs = content.jobs ?? [];
         for (const job of jobs) {
             if (!isOfficialFacebookReel(job))
                 continue;
-            if (job.lockedUntil && Date.parse(job.lockedUntil) >= Date.now()) {
-                return c.json({ error: 'Verify the existing Facebook Reel before deleting its job record.' }, 409);
-            }
-            if (hasFacebookReelIntent(job) &&
-                !['PUBLISHED', 'FAILED', 'NATIVE_SCHEDULED', 'CANCELLED'].includes(job.status)) {
-                const deletedOnMeta = await scheduler.isFacebookReelDeletedOnMeta(job.id);
-                if (!deletedOnMeta) {
-                    return c.json({ error: 'Verify the existing Facebook Reel before deleting its job record.' }, 409);
+            let latest = db.getJob(job.id) ?? job;
+            if (!force && latest.lockedUntil && Date.parse(latest.lockedUntil) >= Date.now()) {
+                const deadline = Date.now() + 6000;
+                while (Date.now() < deadline &&
+                    latest.lockedUntil &&
+                    Date.parse(latest.lockedUntil) >= Date.now()) {
+                    await new Promise((resolve) => setTimeout(resolve, 350));
+                    latest = db.getJob(job.id) ?? latest;
                 }
+            }
+            if (!force && latest.lockedUntil && Date.parse(latest.lockedUntil) >= Date.now()) {
+                return c.json({
+                    error: 'ระบบกำลังอัปโหลดหรือสื่อสารกับ Facebook อยู่ กรุณารอสักครู่แล้วกดลบอีกครั้ง',
+                    code: 'FACEBOOK_REEL_LOCKED',
+                    canForceDelete: true,
+                }, 409);
+            }
+            if (!force &&
+                hasFacebookReelIntent(latest) &&
+                !['PUBLISHED', 'FAILED', 'NATIVE_SCHEDULED', 'CANCELLED'].includes(latest.status)) {
+                const outcome = await scheduler.deleteUnpublishedFacebookReelOnMeta(latest.id);
+                if (outcome === 'DELETED') {
+                    db.updateJob(latest.id, {
+                        status: 'CANCELLED',
+                        lockedUntil: null,
+                        nextRetryAt: null,
+                    });
+                    continue;
+                }
+                if (outcome === 'PUBLISHED') {
+                    return c.json({
+                        error: 'คลิปนี้ถูกเผยแพร่บน Facebook แล้ว หากต้องการลบเฉพาะประวัติใน SyncFlow กรุณากดยืนยันลบเฉพาะในระบบ',
+                        code: 'FACEBOOK_REEL_PUBLISHED',
+                        canForceDelete: true,
+                    }, 409);
+                }
+                return c.json({
+                    error: 'ไม่สามารถยืนยันหรือลบคลิปบน Facebook ได้ในขณะนี้ กรุณาตรวจสอบบน Facebook หรือกดลบเฉพาะรายการใน SyncFlow',
+                    code: 'FACEBOOK_REEL_DELETE_UNCONFIRMED',
+                    canForceDelete: true,
+                }, 409);
             }
         }
         for (const job of jobs) {
-            if (job.status !== 'NATIVE_SCHEDULED')
+            const latest = db.getJob(job.id) ?? job;
+            if (latest.status !== 'NATIVE_SCHEDULED')
                 continue;
             try {
-                await scheduler.cancelJob(job.id);
+                await scheduler.cancelJob(latest.id);
             }
             catch (err) {
-                if (isOfficialFacebookReel(job)) {
-                    return c.json({ error: err instanceof Error ? err.message : 'Meta could not confirm cancellation' }, 409);
+                if (!force && isOfficialFacebookReel(latest)) {
+                    return c.json({
+                        error: err instanceof Error ? err.message : 'Meta could not confirm cancellation',
+                        code: 'FACEBOOK_REEL_DELETE_UNCONFIRMED',
+                        canForceDelete: true,
+                    }, 409);
                 }
             }
         }

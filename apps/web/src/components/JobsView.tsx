@@ -21,7 +21,7 @@ import type {
   Platform,
   PublishJob,
 } from '@clipflow/shared';
-import { api, type ChannelWithAccounts } from '../api';
+import { api, ApiError, type ChannelWithAccounts } from '../api';
 import { SegmentedControl } from './AppleUI';
 import {
   FORMAT_LABELS,
@@ -170,6 +170,9 @@ export function JobsView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [tickBusy, setTickBusy] = useState(false);
   const [confirmDeleteClipId, setConfirmDeleteClipId] = useState<string | null>(
+    null
+  );
+  const [forceDeleteClipId, setForceDeleteClipId] = useState<string | null>(
     null
   );
 
@@ -373,14 +376,18 @@ export function JobsView({
     }
   }
 
-  async function deleteClipHistory(contentItemId: string) {
+  async function deleteClipHistory(contentItemId: string, options?: { force?: boolean }) {
     setBusyId(contentItemId);
     try {
-      await api.deleteContent(contentItemId);
+      await api.deleteContent(contentItemId, options);
       setConfirmDeleteClipId(null);
+      setForceDeleteClipId(null);
       await onRefresh();
       onNotify?.('success', 'ลบประวัติคลิปออกจากระบบแล้ว');
     } catch (err) {
+      if (err instanceof ApiError && err.canForceDelete && !options?.force) {
+        setForceDeleteClipId(contentItemId);
+      }
       onNotify?.('error', err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
@@ -704,20 +711,33 @@ export function JobsView({
                         {confirmDeleteClipId === group.contentItemId ? (
                           <>
                             <span className="text-[11px] font-medium text-red-600">
-                              ลบประวัตินี้?
+                              {forceDeleteClipId === group.contentItemId
+                                ? 'ลบเฉพาะในระบบ?'
+                                : 'ลบประวัตินี้?'}
                             </span>
                             <button
                               type="button"
                               disabled={busyId === group.contentItemId}
-                              onClick={() => void deleteClipHistory(group.contentItemId)}
+                              onClick={() =>
+                                void deleteClipHistory(group.contentItemId, {
+                                  force: forceDeleteClipId === group.contentItemId,
+                                })
+                              }
                               className="inline-flex items-center gap-1 rounded-[7px] bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
                             >
-                              {busyId === group.contentItemId ? 'กำลังลบ...' : 'ยืนยันลบ'}
+                              {busyId === group.contentItemId
+                                ? 'กำลังลบ...'
+                                : forceDeleteClipId === group.contentItemId
+                                  ? 'ยืนยันลบเฉพาะใน SyncFlow'
+                                  : 'ยืนยันลบ'}
                             </button>
                             <button
                               type="button"
                               disabled={busyId === group.contentItemId}
-                              onClick={() => setConfirmDeleteClipId(null)}
+                              onClick={() => {
+                                setConfirmDeleteClipId(null);
+                                setForceDeleteClipId(null);
+                              }}
                               className="inline-flex items-center rounded-[7px] border border-[var(--separator)] bg-apple-window px-2 py-1 text-[11px] font-medium text-apple-secondary transition hover:text-apple-label disabled:opacity-50"
                             >
                               ยกเลิก
